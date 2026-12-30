@@ -144,6 +144,8 @@ nonisolated enum CleanupV3Safety {
     private static let beNegations: Set<String> = ["isn't", "aren't", "wasn't", "weren't", "ain't"]
     /// These say no to the noun after them and have no other verb to lose: "without Sam".
     private static let nounNegations: Set<String> = ["without", "stop", "avoid", "quit"]
+    /// Marks a new sentence or thought may follow. A comma isn't one.
+    private static let sentenceEnds: Set<Character> = [".", "?", "!", ";", ":", "\u{2026}", "\u{2014}", "\u{2013}"]
     private static let auxiliaries: Set<String> = [
         "do", "does", "did", "can", "could", "will", "would", "should", "shall", "may", "might", "must",
     ]
@@ -199,6 +201,25 @@ nonisolated enum CleanupV3Safety {
         return isNamed(old) && isNamed(new)
     }
 
+    /// Whether a correction would take a whole "don't" away: "Don't send the email, sorry. Save it as a
+    /// draft" says two things. It may go only when what follows takes it back or says it anew in the
+    /// same sentence ("Don't merge it, sorry, merge it", "I didn't, I didn't see it").
+    private static func losesNegation(_ words: [String], actions: [CleanupV3Action], start: Int, end: Int) -> Bool {
+        let cut = (start..<end).filter { actions[$0] == .deleteRestart || actions[$0] == .deleteCorrection }
+        let said = cut.map { plain(words[$0]) }
+        func isDont(_ word: String) -> Bool { word == "not" || word.hasSuffix("n't") || verbNegations.contains(word) }
+        guard let dont = said.lastIndex(where: isDont) else { return false }
+        /// What was not to be done, which has to come again without the "don't".
+        let verb = said[(dont + 1)...].first { !functionWords.contains($0) && !leadsToVerb.contains($0) && !isAdverb($0) }
+        if cut.contains(where: { ends(words[$0], with: sentenceEnds) }) { return true }
+        for i in (end..<words.count).prefix(12) where !actions[i].isDelete {
+            let word = plain(words[i])
+            if isDont(word) || word == verb { return false }
+            if ends(words[i], with: sentenceEnds) { break }
+        }
+        return true
+    }
+
     /// Whether deleting `start..<end` would hand a "don't" to another instruction: "Don't merge it,
     /// sorry, close it" must never become "Don't close it". After a negation in the same clause a
     /// correction goes through only when it plainly swaps like for like and leaves the verb alone
@@ -207,7 +228,8 @@ nonisolated enum CleanupV3Safety {
         let cut = (start..<end).filter { actions[$0] == .deleteRestart || actions[$0] == .deleteCorrection }
         guard !cut.isEmpty else { return false }
         // Said again, or broken off and said again: "open the, open the file", "ren, rename".
-        let isStutter = cut.enumerated().allSatisfy { offset, old in
+        let crossesSentence = cut.contains { ends(words[$0], with: sentenceEnds) }
+        let isStutter = !crossesSentence && cut.enumerated().allSatisfy { offset, old in
             let at = end + offset, word = plain(words[old])
             return at < words.count && !word.isEmpty && plain(words[at]).hasPrefix(word)
         }
@@ -216,7 +238,7 @@ nonisolated enum CleanupV3Safety {
         // Back to the last negation in this clause. The bound keeps a long line linear.
         var after: [String] = [], negation: Int?, crossedComma = false, needsVerb = false
         for i in stride(from: start - 1, through: max(0, start - 24), by: -1) where !actions[i].isDelete {
-            if ends(words[i], with: [".", "?", "!", ";", ":"]) { break }
+            if ends(words[i], with: sentenceEnds) { break }
             let word = plain(words[i]), hasComma = ends(words[i], with: [","])
             // "No, merge it" answers, it negates nothing.
             if word == "no", hasComma { break }
@@ -240,7 +262,11 @@ nonisolated enum CleanupV3Safety {
         // "Why don't we call Sam" asks for it.
         if (0..<negation).last(where: { !actions[$0].isDelete }).map({ plain(words[$0]) }) == "why" { return false }
 
-        guard let next = (end..<words.count).first(where: { !actions[$0].isDelete && !isAdverb(plain(words[$0])) }) else { return true }
+        // "Don't call Sam, sorry. Close the ticket": what follows is a sentence of its own, and its
+        // capital says nothing about a name.
+        guard !crossesSentence,
+              let next = (end..<words.count).first(where: { !actions[$0].isDelete && !isAdverb(plain(words[$0])) }),
+              !words[end..<next].contains(where: { ends($0, with: sentenceEnds) }) else { return true }
         // "Don't deploy today, sorry, deploy tomorrow" and "use Python, sorry, use Rust" say the verb again.
         let again = [plain(words[next])] + cut.dropFirst().map { plain(words[$0]) }
         if again.contains(where: { !functionWords.contains($0) && !leadsToVerb.contains($0) && after.contains($0) }) { return true }
@@ -292,13 +318,15 @@ nonisolated enum CleanupV3Safety {
                 break
             }
 
-            let veto = movesNegation(words, actions: actions, start: start, end: end) || (start..<end).contains { i in
-                if isQuotative(words, at: i) && actions[i] == .deleteFiller {
-                    return true
+            let veto = movesNegation(words, actions: actions, start: start, end: end)
+                || losesNegation(words, actions: actions, start: start, end: end)
+                || (start..<end).contains { i in
+                    if isQuotative(words, at: i) && actions[i] == .deleteFiller {
+                        return true
+                    }
+                    let inRepeat = repeatEnd.map { i < $0 } ?? false
+                    return !paired[i] && !inRepeat && isProtected(words[i], terms: terms)
                 }
-                let inRepeat = repeatEnd.map { i < $0 } ?? false
-                return !paired[i] && !inRepeat && isProtected(words[i], terms: terms)
-            }
             if veto {
                 for index in start..<end {
                     actions[index] = .keep
