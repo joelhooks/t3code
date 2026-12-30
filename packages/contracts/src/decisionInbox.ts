@@ -135,6 +135,7 @@ export const DecisionInboxItem = Schema.Struct({
   /** Lowercase hex SHA-256 of the canonical item terms (title, choices, rows, guard). */
   contentDigest: Schema.optionalKey(Schema.String),
   cardRevision: Schema.optionalKey(Schema.Number),
+  contentChangedAt: Schema.optionalKey(Schema.Number),
   snoozeReason: Schema.optionalKey(DecisionInboxSnoozeReason),
   snoozedUntil: Schema.optionalKey(Schema.String),
   notes: Schema.optionalKey(Schema.Array(DecisionInboxNote)),

@@ -1,4 +1,8 @@
-import type { DecisionInboxListResponse } from "@t3tools/contracts/decisionInbox";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DecisionInboxItem,
+  DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -8,6 +12,40 @@ import {
   decisionSettledLabel,
   dueDecisionCount,
 } from "./decisionInbox.logic";
+import {
+  applyDecisionInboxResponse,
+  markDecisionReopened,
+  useDecisionInboxStore,
+} from "./decisionInboxStore";
+
+it("keeps the live revision when the Inbox refresh arrives before the Undo response", () => {
+  const environmentId = EnvironmentId.make("undo");
+  const item: DecisionInboxItem = {
+    itemId: "ship",
+    project: "app",
+    title: "Ship?",
+    kind: "decision",
+    urgency: "now",
+    status: "open",
+    createdAt: "2026-01-01T00:00:00Z",
+    refs: [],
+    why: "",
+    body: "",
+    cardRevision: 1,
+    choices: [],
+  };
+  applyDecisionInboxResponse(environmentId, {
+    items: [{ ...item, cardRevision: 2 }],
+    counts: { now: 1, today: 0, later: 0, total: 1 },
+    observedAt: null,
+    source: "remote",
+  });
+  markDecisionReopened(environmentId, item);
+  expect(useDecisionInboxStore.getState().byEnvironment[environmentId]).toMatchObject({
+    failure: null,
+    response: { items: [{ status: "open", cardRevision: 2 }] },
+  });
+});
 
 describe("dueDecisionCount", () => {
   it("counts urgent (now) items only and excludes today and later", () => {

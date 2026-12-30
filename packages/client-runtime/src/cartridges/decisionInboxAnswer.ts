@@ -169,6 +169,7 @@ export function decisionDraftKey(item: DecisionInboxItem): string {
   return JSON.stringify([
     item.project,
     item.itemId,
+    item.cardRevision ?? null,
     item.title,
     item.stakes ?? null,
     decisionHasExactTextInBody(item) ? item.body : null,
