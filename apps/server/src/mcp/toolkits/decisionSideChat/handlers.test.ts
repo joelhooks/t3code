@@ -1106,6 +1106,9 @@ describe("decisionSideChat MCP toolkit", () => {
             "drop option 2",
             "drop the second option",
             "drop B",
+            "take b off the card",
+            "B is out",
+            "all but B",
             "clear the Hold option",
             "clear option 2",
           ]) {
@@ -1114,6 +1117,13 @@ describe("decisionSideChat MCP toolkit", () => {
             );
           }
           for (const [words, choice] of [
+            ["drop 2 pls", "hold"],
+            ["drop the second one, it's stale", "hold"],
+            ["take Hold off the list", "hold"],
+            ["Hold's out", "hold"],
+            ["except Hold", "hold"],
+            ["skip Hold", "hold"],
+            ["cross out Hold", "hold"],
             ["drop Hold, thanks", "hold"],
             ["yes, drop Hold", "hold"],
             ["please drop Hold", "hold"],
@@ -1233,6 +1243,26 @@ describe("decisionSideChat MCP toolkit", () => {
         store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
         const original = store.card;
         yield* Effect.gen(function* () {
+          for (const label of ["Drop", "Remove", "Skip", "Kill", "Delete", "Cancel request"]) {
+            const card = {
+              ...original,
+              choices: [
+                { value: "action", label },
+                { value: "hold", label: "Hold" },
+              ],
+            };
+            for (const words of [
+              "go with " + label,
+              "pick " + label,
+              "yes, " + label,
+              label + ", it's faster",
+            ]) {
+              expect(
+                (yield* pickOnCard(store, card, words, { choice: "action" })).isError,
+                words,
+              ).toBe(false);
+            }
+          }
           for (const words of [
             "Replace the roof",
             "Update now",
@@ -1264,6 +1294,7 @@ describe("decisionSideChat MCP toolkit", () => {
             expect(result.isError, words).toBe(false);
           }
           for (const [label, words] of [
+            ["Skip", "Skip please"],
             ["Update now", "yes, update now"],
             ["Update docs", "Update docs, they're stale"],
             ["Update docs", "Update docs: they're stale"],

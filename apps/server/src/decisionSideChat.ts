@@ -350,7 +350,6 @@ function delegatedPick(text: string, item?: DecisionInboxItem) {
 }
 
 const numbers = ["one", "two", "three", "four", "five"];
-const numberPrefixes = new Set(["option", "choice", "number", "pick", "take", "use", "choose"]);
 const ordinals = [
   "first",
   "second",
@@ -402,36 +401,25 @@ function exactLabelPick(choice: DecisionInboxItem["choices"][number], text: stri
   }
 }
 
-function mentionsOption(
-  choice: DecisionInboxItem["choices"][number],
-  index: number,
-  words: readonly string[],
-  allowPosition: boolean,
-) {
-  const option = choice.options[index]!;
-  const terms = (candidate: typeof option) =>
-    tokens([candidate.id, candidate.label, candidate.outcome].join(" "));
-  const distinct = new Set(terms(option));
-  for (const other of choice.options) {
-    if (other === option) continue;
-    for (const term of terms(other)) distinct.delete(term);
-  }
-  return words.some(
-    (word, position) =>
-      (allowPosition &&
-        (word === ordinals[index] ||
-          (word === numbers[index] &&
-            (position === 0 || numberPrefixes.has(words[position - 1]!))) ||
-          word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1))) ||
-      (distinct.has(word) &&
-        !isFiller(word) &&
-        !neutral.has(word) &&
-        (word === "a"
-          ? position === words.length - 1 || words[position - 1] === "option"
-          : !generic.has(word) ||
-            word === option.id.toLowerCase() ||
-            word === option.label.toLowerCase())),
-  );
+function numberPosition(word: string) {
+  if (/^[1-9]\d*(?:st|nd|rd|th)?$/u.test(word)) return Number.parseInt(word, 10) - 1;
+  return Math.max(numbers.indexOf(word), ordinals.indexOf(word));
+}
+
+// A number in a reason or an instruction about something else cannot authorize a pick.
+function selectionTarget(text: string) {
+  return optionText(text)
+    .replace(trailingEmoji, "")
+    .trimEnd()
+    .replace(/^(?:(?:ya|yeah|yep|yup|yes|ok|okay|sure|alright|please|pls|just),? )+/u, "")
+    .replace(/^(?:let'?s |i'll |i will |i )/u, "")
+    .replace(
+      /^(?:go (?:with|for)|do|pick|choose|select|take|use|make it|vote(?: for)?|put me down for|want|i'd like|my pick is|opt for) /u,
+      "",
+    )
+    .replace(/,? (?:please|pls|thanks|thank you|thx)$/u, "")
+    .replace(/^(?:the )?(?:(?:option|choice|number|item|no\.?) )?#?/u, "")
+    .replace(/ (?:one|option|choice|item)$/u, "");
 }
 
 export function matchesSideChatChoice(
@@ -451,15 +439,30 @@ export function matchesSideChatChoice(
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
     const option = choice.options[index];
     if (!option) return false;
-    // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
-    if (request?.verb && optionText(option.label) !== optionText(text)) return false;
     const labels = exactLabelPick(choice, text);
-    if (labels) return labels.length === 1 && labels[0] === option;
+    if (labels && (labels.length !== 1 || labels[0] !== option)) return false;
+    if (item.choices.length === 1) {
+      const target = selectionTarget(text);
+      if (
+        numberPosition(target) >= 0 ||
+        (/^[a-z]$/u.test(target) && exactOption(choice, target).length)
+      )
+        return resolveOption(choice.options, target) === option;
+      if (labels && numberPosition(optionText(option.label)) >= 0) return false;
+    }
+    // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
+    if (labels) return true;
+    if (request?.verb) return false;
     if (!request && pickEditParts(text, item).some(({ part }) => isSideChatEditRequest(part, item)))
       return false;
     const exact = exactOption(choice, text);
     if (exact.length) return exact.length === 1 && exact[0] === option;
-    return mentionsOption(choice, index, words, item.choices.length === 1);
+    const { distinct } = distinctOptionTerms(choice)[index]!;
+    return matchesDistinctTerms(
+      option,
+      distinct,
+      words.filter((word) => numberPosition(word) < 0),
+    );
   });
 }
 
@@ -690,16 +693,20 @@ export function boundTo(record: RemoteCardRecord, scope: SideChatScope) {
   );
 }
 
+const editText = Schema.NonEmptyString.check(
+  Schema.makeFilter((value) => !/[\p{Cf}\p{Cc}]/u.test(value)),
+);
+
 export const SideChatEditPatch = Schema.Struct({
-  title: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(90))),
-  statusSummary: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(150))),
-  why: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
+  title: Schema.optionalKey(editText.check(Schema.isMaxLength(90))),
+  statusSummary: Schema.optionalKey(editText.check(Schema.isMaxLength(150))),
+  why: Schema.optionalKey(Schema.NullOr(editText)),
   facts: Schema.optionalKey(
     Schema.NullOr(
       Schema.Array(
         Schema.Struct({
-          label: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
-          value: Schema.NonEmptyString.check(Schema.isMaxLength(1000)),
+          label: editText.check(Schema.isMaxLength(80)),
+          value: editText.check(Schema.isMaxLength(1000)),
         }),
       ),
     ),
@@ -726,7 +733,7 @@ function editWords(text: string) {
 
 const cardField = /\b(?:title|headline|status(?:summary)?|summary|why|reason|rationale|facts?)\b/u;
 const optionAction =
-  /\b(?:drop|remove|delete|clear|rename|reword|shorten|change|replace|update|edit|fix|add|get rid of|everything (?:but|except)|anything (?:except|but|other than))\b/gu;
+  /\b(?:(drop|remove|delete|clear|get rid of|scrap|lose|kill|nix|cross out|skip|omit|exclude|cut|toss|ditch|nuke|pull|except|(?:everything|anything|all) but|anything other than)|rename|reword|shorten|change|replace|update|edit|fix|add)\b/gu;
 const positionMarkers = new Set(["option", "choice", "number"]);
 const isWordChar = (ch: string | undefined) => ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
 
@@ -781,17 +788,16 @@ function pickEditParts(text: string, item: DecisionInboxItem) {
 
 function mentionsOptionPosition(index: number, words: readonly string[], isRemoval: boolean) {
   return words.some((word, position) => {
-    const isOrdinal = word === ordinals[index];
-    const isDigit = word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1);
-    const isNumberWord = word === numbers[index];
-    if (!isOrdinal && !isDigit && !isNumberWord) return false;
+    if (numberPosition(word) !== index) return false;
     const prev = words[position - 1] ?? "";
     const next = words[position + 1] ?? "";
     if (positionMarkers.has(prev) || positionMarkers.has(next)) return true;
-    if (isRemoval && (isOrdinal || isDigit)) {
+    if (isRemoval) {
       return (
         (position === 0 || (position === 1 && prev === "the")) &&
-        /^(?:|now|today|please|thanks|one|thing|button|from|for)$/u.test(next)
+        /^(?:|now|right|today|please|pls|thanks|because|one|item|thing|button|from|for)$/u.test(
+          next,
+        )
       );
     }
     return false;
@@ -839,15 +845,36 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
   if (undoLead && !insideLabel(0, undoLead[0].length)) return true;
 
   const prepared = item.choices.map((choice) => distinctOptionTerms(choice));
+  const exclusion =
+    /\btake (.+?) off\b|^(.+?)(?: is|'s)? out(?: (?:pls|please|now|right now|because .+))?$/u.exec(
+      words,
+    );
+  if (exclusion && !insideLabel(exclusion.index, exclusion.index + exclusion[0].length)) {
+    const target = exclusion[1] ?? exclusion[2]!;
+    const terms = tokens(target);
+    if (
+      prepared.some((entries) =>
+        entries.some(
+          ({ option, distinct }, index) =>
+            mentionsOptionPosition(index, terms, true) ||
+            startsWithName(target, option.label) ||
+            startsWithName(target, option.id) ||
+            matchesDistinctTerms(option, distinct, terms),
+        ),
+      )
+    )
+      return true;
+  }
   let checked = 0;
   for (const action of words.matchAll(optionAction)) {
     const start = action.index ?? 0;
     const end = start + action[0].length;
-    // Ignore verbs that belong to a multi-word option label in this clause.
-    if (insideLabel(start, end)) continue;
+    // A longer label owns its verb, but "Cross out" alone can still act on another option.
+    if (labelSpans.some(([from, to]) => start >= from && end <= to && (start > from || end < to)))
+      continue;
     if (++checked > 24) break;
     const verbWord = action[0];
-    const isRemoval = removeVerb.test(verbWord) || verbWord === "get rid of";
+    const isRemoval = action[1] !== undefined;
     const target = words.slice(end, end + 120).trim();
     const direct = (
       verbWord === "clear" ? target.replace(/^(?:out|off|away) /u, "") : target
@@ -1034,14 +1061,18 @@ export function mixedSideChatEdit(text: string, item: DecisionInboxItem) {
 }
 
 function namedOption(options: readonly { id: string; label: string }[], name: string) {
-  const target = optionText(name).replace(/^(?:the )?(?:option|choice) /u, "");
+  const target = optionText(name).replace(/^(?:the )?(?:option|choice|number(?= \d)) /u, "");
   if (
     /^(?:it|this|that|one|(?:the |this |that )?(?:one|card|request|decision|option|choice))$/u.test(
       target,
     )
   )
     return;
-  const position = /^[a-z]$/u.test(target) ? target.charCodeAt(0) - 97 : ordinals.indexOf(target);
+  return resolveOption(options, target);
+}
+
+function resolveOption(options: readonly { id: string; label: string }[], target: string) {
+  const position = /^[a-z]$/u.test(target) ? target.charCodeAt(0) - 97 : numberPosition(target);
   const matches = options.filter(
     ({ id, label }, index) =>
       index === position || optionText(id) === target || optionText(label) === target,

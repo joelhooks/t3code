@@ -38,6 +38,7 @@ import { describe, expect } from "vite-plus/test";
 
 import {
   matchesSideChatEdit,
+  SideChatEditPatch,
   matchesSideChatTakeBackEdit,
   sideChatEditReceipt,
   isSideChatCloseRequest,
@@ -312,6 +313,186 @@ it("binds each literal replacement to its own target, keeping quoted clauses int
       ).toBe(false);
       expect(match(start + "Kim and Owner", { title: "Kim", facts: owner("Kim") })).toBe(false);
       expect(match(start + '"Costs and why"', { title: "Costs and why" })).toBe(true);
+    }
+  }
+});
+
+it("rejects control and format characters in every submitted edit field", () => {
+  const decode = Schema.decodeUnknownOption(SideChatEditPatch);
+  const facts = editable.facts.map(({ k, v }) => ({ label: k, value: v }));
+  for (const value of [
+    "It \u202elapses soon.",
+    "See evil\u200b.com now",
+    "It lapses.\n\nApproved by Joel.",
+    "A\tB",
+    "A\rB",
+    "A\0B",
+    "A\u200cB",
+    "A\u200dB",
+    "\ufeffTitle",
+  ]) {
+    for (const [words, patch] of [
+      ["rewrite title", { title: value }],
+      ["rewrite status", { statusSummary: value }],
+      ["reword the why", { why: value }],
+      ["add fact " + value + ": Blue", { facts: [...facts, { label: value, value: "Blue" }] }],
+      ["add fact Color: " + value, { facts: [...facts, { label: "Color", value }] }],
+    ] as const) {
+      expect(Option.isNone(decode(patch)), words).toBe(true);
+      expect(matchesSideChatEdit(editable, patch, words), words).toBe(false);
+    }
+  }
+});
+
+it("requires a complete selection when only the number identifies an option", () => {
+  const picks = (words: string) =>
+    editable.choices[0].options
+      .filter(({ id }) => matchesSideChatChoice(editable, { choice: id }, words))
+      .map(({ id }) => id);
+  for (const words of [
+    "2",
+    "2.",
+    "2!",
+    "2 please",
+    "2, please",
+    "2 pls",
+    "2 thanks",
+    "2 👍",
+    "#2",
+    "option 2",
+    "choice 2",
+    "number 2",
+    "no 2",
+    "no. 2",
+    "item 2",
+    "two",
+    "the second one",
+    "second",
+    "second one",
+    "2nd",
+    "the 2nd one",
+    "second option",
+    "go with the second one",
+    "ya 2",
+    "yeah 2",
+    "yep 2",
+    "yes 2",
+    "yes, 2",
+    "ok 2",
+    "ok, 2 please",
+    "sure 2",
+    "sure, option 2",
+    "alright 2",
+    "go with 2",
+    "let's go with 2",
+    "let's do 2",
+    "lets do 2",
+    "do 2",
+    "pick 2",
+    "choose 2",
+    "select 2",
+    "take 2",
+    "I'll take 2",
+    "I'll go with 2",
+    "use 2",
+    "make it 2",
+    "vote 2",
+    "put me down for 2",
+    "I want 2",
+    "I'd like 2",
+    "my pick is 2",
+    "go for 2",
+    "hold",
+  ])
+    expect(picks(words), words).toEqual(["hold"]);
+  for (const words of [
+    "drop 2",
+    "drop 2 pls",
+    "drop 2 because it's stale",
+    "drop 2 right now",
+    "remove the second item",
+    "drop the second one, it's stale",
+    "get rid of 2 pls",
+    "scrap 2",
+    "lose option 2",
+    "kill 2",
+    "not 2",
+    "2 is out",
+    "anything but 2",
+    "take 2 off the list",
+    "drop two",
+    "2 👎",
+    "2 or 1",
+    "2, actually no",
+    "go with 2, it's cheaper",
+    "delete hold pls",
+    "drop hold because it's stale",
+    "nix hold",
+    "cross out hold",
+    "skip hold",
+    "hold is out",
+    "hold's out",
+    "hold out",
+    "take hold off the list",
+    "anything but hold",
+    "everything but hold",
+    "all but hold",
+    "except hold",
+    "not hold",
+  ])
+    expect(picks(words), words).toEqual([]);
+  for (const verb of [
+    "drop",
+    "remove",
+    "delete",
+    "clear",
+    "get rid of",
+    "scrap",
+    "lose",
+    "kill",
+    "nix",
+    "cross out",
+    "skip",
+    "omit",
+    "exclude",
+    "cut",
+    "toss",
+    "ditch",
+    "nuke",
+    "pull",
+  ]) {
+    expect(picks(verb + " hold right now"), verb).toEqual([]);
+    const question = editable.choices[0];
+    const options = [{ id: "action", label: verb, outcome: "" }, ...question.options.slice(1)];
+    const item = { ...editable, choices: [{ ...question, options }] };
+    for (const words of [verb + " 2 pls", verb + " hold because it's stale"]) {
+      expect(matchesSideChatChoice(item, { choice: "action" }, words), words).toBe(false);
+    }
+  }
+});
+
+it("resolves a position, id and label to a single option for picks and drops", () => {
+  const question = editable.choices[0];
+  for (const [ids, labels, aligned] of [
+    [["3", "1", "2"], ["Ship", "Hold", "Wait"], false],
+    [["a", "b", "c"], ["2", "1", "Wait"], false],
+    [["1", "2", "3"], ["Ship", "Hold", "Wait"], true],
+  ] as const) {
+    const options = ids.map((id, i) => ({ id, label: labels[i]!, outcome: "" }));
+    const item = { ...editable, choices: [{ ...question, options }] };
+    for (const digit of ["1", "2"]) {
+      for (const name of [digit, "option " + digit, "number " + digit]) {
+        for (const { id } of options) {
+          const expected = aligned && id === digit;
+          expect(matchesSideChatEdit(item, { dropChoice: id }, "drop " + name), name).toBe(
+            expected,
+          );
+          for (const words of [name, "pick " + name, "yes, " + name + " please"]) {
+            expect(matchesSideChatChoice(item, { choice: id }, words), words).toBe(expected);
+          }
+          expect(matchesSideChatChoice(item, { choice: id }, "drop " + name + " pls")).toBe(false);
+        }
+      }
     }
   }
 });
