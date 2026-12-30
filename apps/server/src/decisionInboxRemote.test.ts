@@ -41,6 +41,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { describe, expect } from "vite-plus/test";
 
 import * as DecisionInbox from "./decisionInbox.ts";
+import { sideChatEditReceipt } from "./decisionSideChat.ts";
 import {
   createRemoteDecisionInboxClient,
   mapRemoteCardRecord,
@@ -641,6 +642,34 @@ describe("DecisionInbox remote adapter", () => {
             body: { target: "card-1", input: { ...input, editMessageId: "previous" } },
           },
         ]);
+        status = 200;
+        const before = { title: "Draft", choices: [], why: null, facts: null };
+        const after = { ...before, facts: [{ k: "Region", v: "east" }] };
+        const entry = { before, after, saidInChat: input.provenance.saidInChat, takesBack: null };
+        const record = { ...makeCard(), why: null, facts: null, personEdits: [entry] };
+        reply = { record };
+        for (const saved of [
+          yield* edit,
+          (yield* client.getDecision("list", "card-1", "operations")).record,
+        ]) {
+          expect(saved.why).toBeUndefined();
+          expect(saved.facts).toBeUndefined();
+          const savedEdit = saved.personEdits?.[0];
+          expect(savedEdit?.takesBack).toBeUndefined();
+          expect(savedEdit?.before).toEqual({ title: "Draft", choices: [] });
+          expect(savedEdit?.after).toEqual({ title: "Draft", choices: [], facts: after.facts });
+        }
+        reply = { record: { ...record, personEdits: [{ ...entry, takesBack: "previous" }] } };
+        expect((yield* undo).personEdits?.[0]?.takesBack).toBe("previous");
+        expect((yield* Effect.flip(edit)).code).toBe("outcome_unknown");
+        for (const invalid of [
+          { before: { ...before, why: 1 } },
+          { after: { ...after, facts: [{}] } },
+        ]) {
+          reply = { record: { ...record, personEdits: [{ ...entry, ...invalid }] } };
+          const saved = yield* edit;
+          expect(sideChatEditReceipt(saved.personEdits![0]!, true, false)).toBeUndefined();
+        }
         for (const [code, body] of [
           [503, { _tag: "Incomplete" }],
           [200, { record: makeCard() }],

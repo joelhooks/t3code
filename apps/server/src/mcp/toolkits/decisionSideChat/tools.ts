@@ -88,7 +88,7 @@ const editRead = { messageId: TrimmedNonEmptyString, contentDigest: TrimmedNonEm
 const DecisionEditTool = Tool.make("decision_EditDecision_send", {
   ...mutation,
   description:
-    "Only for open, unguarded decision cards. Never call on approvals, hands-on, bulletins or guarded cards. Show the card and explain why nothing changed. Patch only explicit edits. Preserve other facts in order. Drop one option by id only if two remain. Show and quote the receipt.",
+    "Only for unanswered (open or deferred), unguarded decision cards. Never call on approvals, hands-on, bulletins or guarded cards. Show the card and explain why nothing changed. Patch only explicit edits. Preserve other facts in order. Drop one option by id only if two remain. If stale, refresh, show and ask instead of retrying. Show and quote the receipt.",
   parameters: Schema.Struct({ ...editRead, patch: SideChatEditPatch }),
 })
   .annotate(Tool.Strict, true)
@@ -179,12 +179,11 @@ const DecisionAnnotateTool = Tool.make("decision_AnnotateDecision_send", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DecisionWakeTool = Tool.make("decision_WakeDecision_send", {
-  description:
-    "Wake the decision card bound to this side-chat thread back into the user's inbox once investigation is complete, with an optional summary note.",
+  description: "When finished, wake this chat's card in the Inbox with an optional summary note.",
   parameters: Schema.Struct({
     summary: Schema.optionalKey(
       TrimmedNonEmptyString.annotate({
-        description: "Optional concise summary to attach when waking the bound decision card.",
+        description: "Optional concise summary to attach when waking the card.",
       }),
     ),
     idempotencyKey: Schema.optionalKey(

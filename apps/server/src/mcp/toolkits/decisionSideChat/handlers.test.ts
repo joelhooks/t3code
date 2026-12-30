@@ -274,7 +274,8 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
         const before: EditSnapshot = {
           title: card.title,
           choices: card.choices!,
-          ...(card.why ? { why: card.why } : {}),
+          why: card.why ?? null,
+          facts: mapRemoteCardRecord(card)?.facts ?? null,
           ...(card.statusSummary ? { statusSummary: card.statusSummary } : {}),
         };
         const after = url.pathname.endsWith("/TakeBackEdit")
@@ -290,7 +291,11 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
           ...after,
           cardRevision: input.cardRevision + 1,
           contentChangedAt: input.contentChangedAt + 1,
-          reversible: before.title === after.title ? (card.reversible ?? null) : null,
+          reversible:
+            before.title === after.title &&
+            (patch || before.choices.length === after.choices.length)
+              ? (card.reversible ?? null)
+              : null,
           personEdits: [
             ...(card.personEdits ?? []),
             {
@@ -298,7 +303,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
               after,
               note,
               saidInChat: provenance.saidInChat,
-              ...(editMessageId ? { takesBack: editMessageId } : {}),
+              takesBack: editMessageId ?? null,
             },
           ],
         };
@@ -903,6 +908,64 @@ describe("decisionSideChat MCP toolkit", () => {
     }),
   );
 
+  it.live(
+    "returns direct and retry receipts for sparse cards and takes back edits in reverse order",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.card = {
+          ...store.card,
+          why: null,
+          facts: null,
+          statusSummary: "Pending",
+          choices: [...store.card.choices!, { value: "hold", label: "Hold" }],
+        };
+        store.messages.push(opening("set status to Active", "opening", store.card));
+        yield* Effect.gen(function* () {
+          for (const [id, words, patch, line] of [
+            ["opening", "", { statusSummary: "Active" }, 'Status: "Pending" → "Active"'],
+            ["drop", "drop B", { dropChoice: "cancel" }, 'Dropped option: "Cancel"'],
+            [
+              "restore",
+              "put option B back",
+              undefined,
+              'Restored option: "Cancel"\nAnswer this one on the card.',
+            ],
+            ["again", "undo my last edit", undefined, 'Status: "Active" → "Pending"'],
+            ["why", 'set the why to "Ready"', { why: "Ready" }, 'Why: cleared → "Ready"'],
+            ["clear-why", "clear the why", { why: null }, 'Why: "Ready" → cleared'],
+            [
+              "city",
+              "add fact City: Paris",
+              { facts: [{ label: "City", value: "Paris" }] },
+              'Added fact "City": "Paris"',
+            ],
+            ["clear-facts", "clear all facts", { facts: null }, 'Removed fact "City": "Paris"'],
+          ] as const) {
+            if (words) store.messages.push(human(words, id, store.messages.length + 2));
+            yield* read();
+            const first = yield* editCard(patch, id);
+            expect(first.structuredContent, words).toMatchObject({
+              message: expect.stringContaining(line),
+            });
+            expect(first.structuredContent).not.toMatchObject({
+              message: expect.stringContaining("already recorded"),
+            });
+            const retry = yield* editCard(patch, id);
+            const prefix = patch ? "Edit" : "Take-back";
+            expect(retry.structuredContent).toMatchObject({
+              message: expect.stringContaining(prefix + " already recorded.\n" + line),
+            });
+          }
+          expect(store.edits).toHaveLength(8);
+          expect(store.edits.slice(2, 4).map(({ input }) => input.editMessageId)).toEqual([
+            "drop",
+            "opening",
+          ]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
   it.live("preserves all reasoning when the displayed why is only the first paragraph", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -926,6 +989,10 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(store.card.why).toBe(why);
         }
         expect(store.edits).toEqual([]);
+        store.card = { ...store.card, why: "It lapses soon.\n" };
+        store.messages[0] = opening("shorten the why", "opening", store.card);
+        yield* read();
+        expect((yield* editCard({ why: "It lapses." })).isError).toBe(false);
       }).pipe(Effect.provide(chatServer(store)));
     }),
   );
@@ -989,6 +1056,33 @@ describe("decisionSideChat MCP toolkit", () => {
             const result = yield* pickOnCard(store, card, words, { choice: "first" });
             expect(result.isError, words).toBe(false);
           }
+          for (const [label, words] of [
+            ["Update now", "yes, update now"],
+            ["Remove legacy", "Remove legacy please"],
+            ["Remove legacy", "Remove legacy, please"],
+            ["Remove legacy", "please Remove legacy"],
+            ["Remove legacy", "Remove legacy, thanks"],
+            ["Remove legacy", "Remove legacy, thank you"],
+            ["Remove legacy", "Remove legacy 👍"],
+            ["Remove legacy", "Remove legacy today"],
+            ["Drop the option", "ok, drop the option"],
+            ["Drop the option", "okay, drop the option"],
+          ] as const) {
+            const card = {
+              ...original,
+              choices: [{ value: "first", label }, ...original.choices!],
+            };
+            expect(
+              (yield* pickOnCard(store, card, words, { choice: "first" })).isError,
+              words,
+            ).toBe(false);
+          }
+          for (const words of ["make it Renew", "go with Renew and update the team"]) {
+            expect(
+              (yield* pickOnCard(store, original, words, { choice: "renew" })).isError,
+              words,
+            ).toBe(false);
+          }
           store.card = {
             ...original,
             choices: [{ value: "first", label: "Drop B" }, ...original.choices!],
@@ -1016,6 +1110,7 @@ describe("decisionSideChat MCP toolkit", () => {
             "undo that edit",
             "take back my last edit",
             "revert the title change",
+            "undo my choice edit",
             "put option B back",
           ]) {
             store.messages[1] = human(words, words);
@@ -1023,22 +1118,41 @@ describe("decisionSideChat MCP toolkit", () => {
             expect((yield* undo(words)).isError, words).toBe(true);
           }
           expect(store.undos).toEqual([]);
-          for (const words of [
+          const answerUndos = [
             "undo",
             "undo my answer please",
+            "undo my answer, I misread the title",
+            "undo my answer, here's why: legal said no",
+            "undo my answer, the status changed",
+            "take back my vote, the status is wrong",
+            "undo that. No idea why I said yes",
+            "undo that because I misread the title",
+            "undo my pick, I missed a fact",
+            "undo my choice, check the summary",
             "undo that please",
             "undo it, I meant Hold",
             "change my answer",
             "undo the Renew answer",
             "undo your answer",
             "undo it, I meant option B",
-          ]) {
+          ];
+          for (const words of answerUndos) {
             store.card = answered;
             store.messages[1] = human(words, words);
             yield* read();
             expect((yield* undo(words)).isError, words).toBe(false);
           }
-          expect(store.undos).toHaveLength(8);
+          expect(store.undos).toHaveLength(answerUndos.length);
+          store.card = {
+            ...answered,
+            personEdits: [
+              { saidInChat: { threadId: BOUND_THREAD_ID, messageId: "prior", delegated: false } },
+            ],
+          };
+          store.messages[1] = human("undo", "ambiguous");
+          yield* read();
+          expect((yield* undo("ambiguous")).isError).toBe(true);
+          expect(store.undos).toHaveLength(answerUndos.length);
         }).pipe(Effect.provide(chatServer(store)));
       }),
   );

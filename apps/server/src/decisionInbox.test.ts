@@ -303,6 +303,17 @@ it("binds each literal replacement to its own target, keeping quoted clauses int
     editable.facts.map(({ k, v }) => ({ label: k, value: k === "Owner" ? value : v }));
   expect(match("change Owner to Kim", { facts: owner("Someone else") })).toBe(false);
   expect(match("change Owner to Kim", { facts: owner("Kim") })).toBe(true);
+  for (const verb of ["rewrite", "fix", "shorten", "reword", "tighten"]) {
+    for (const separator of [" to ", ": "]) {
+      const start = verb + " the title" + separator;
+      expect(match(start + "Costs and why", { title: "Costs", why: "Approved" })).toBe(false);
+      expect(
+        match(start + "Costs and status", { title: "Costs", statusSummary: "Ready now" }),
+      ).toBe(false);
+      expect(match(start + "Kim and Owner", { title: "Kim", facts: owner("Kim") })).toBe(false);
+      expect(match(start + '"Costs and why"', { title: "Costs and why" })).toBe(true);
+    }
+  }
 });
 
 it("separates dropping an option from withdrawal, answering and restoring it", () => {
@@ -320,6 +331,14 @@ it("separates dropping an option from withdrawal, answering and restoring it", (
     expect(matchesSideChatEdit(editable, patch, words), words).toBe(false);
   }
   expect(matchesSideChatChoice(editable, { choice: "ship" }, "drop B and go with A")).toBe(false);
+  for (const words of [
+    "go with Ship it and update the title",
+    "go with Ship it and update Owner to Kim",
+    "let's go with Ship it and drop Hold",
+  ]) {
+    for (const id of ["ship", "hold"])
+      expect(matchesSideChatChoice(editable, { choice: id }, words), words).toBe(false);
+  }
   expect(isSideChatCloseRequest("drop this option", editable)).toBe(false);
   const question = editable.choices[0];
   const options = question.options;
@@ -416,6 +435,47 @@ it("quotes every persisted field and fact change even on a recovered receipt", (
     "decision_show",
   ])
     expect(receipt?.message).toContain(line);
+});
+
+it("quotes sparse snapshots, clears and repeated facts by occurrence", () => {
+  const sparse = { title: "Draft", choices: [], why: null, facts: null };
+  const filled = {
+    ...sparse,
+    why: "Ready",
+    facts: [
+      { k: "Team", v: "One" },
+      { k: "Team", v: "Two" },
+    ],
+  };
+  const saidInChat = { threadId: "thread", messageId: "message", delegated: false };
+  for (const recovered of [false, true]) {
+    const clear = sideChatEditReceipt(
+      { before: filled, after: sparse, saidInChat },
+      true,
+      recovered,
+    );
+    expect(clear?.message).toContain(
+      'Why: "Ready" → cleared\nRemoved fact "Team": "One"\nRemoved fact "Team": "Two"',
+    );
+    const restore = sideChatEditReceipt(
+      { before: sparse, after: filled, saidInChat, takesBack: "clear" },
+      false,
+      recovered,
+    );
+    expect(restore?.message).toContain(
+      'Why: cleared → "Ready"\nAdded fact "Team": "One"\nAdded fact "Team": "Two"',
+    );
+  }
+  const changed = {
+    ...filled,
+    facts: [
+      { k: "Team", v: "Two" },
+      { k: "Team", v: "Three" },
+    ],
+  };
+  const receipt = sideChatEditReceipt({ before: filled, after: changed, saidInChat }, true, false);
+  expect(receipt?.message).toContain('Fact "Team": "One" → "Three"');
+  expect(receipt?.message).not.toContain('"Two"');
 });
 
 const guardedItem = {

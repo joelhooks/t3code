@@ -16,7 +16,7 @@ import { truncate } from "@t3tools/shared/String";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import type { EditSnapshot, PersonEdit, RemoteCardRecord } from "./decisionInboxRemote.ts";
+import type { PersonEdit, RemoteCardRecord } from "./decisionInboxRemote.ts";
 import { isPersonSession, senderOf } from "./orchestration-v2/messageSender.ts";
 
 export interface SideChatScope {
@@ -381,8 +381,16 @@ const generic = new Set([
 
 function exactLabelPick(choice: DecisionInboxItem["choices"][number], text: string) {
   const direct = optionText(text);
-  const label = direct.replace(/^(?:go with|pick|choose) /u, "");
-  const names = new Set([direct, label]);
+  const request = direct
+    .replace(/^(?:(?:yes|ok|okay|please),? )+/u, "")
+    .replace(/(?:[🙏👍👏🙂😊🙌🤝❤][\ufe0f\p{Emoji_Modifier}]*)+$/u, "")
+    .trimEnd()
+    .replace(/,? (?:please|thanks|thank you|today)$/u, "");
+  const names = new Set([
+    direct,
+    request,
+    request.replace(/^(?:go with|pick|choose|make it) /u, ""),
+  ]);
   if (!choice.options.some((option) => names.has(optionText(option.label)))) return;
   return choice.options.filter(
     (option) => names.has(optionText(option.label)) || names.has(optionText(option.id)),
@@ -410,7 +418,8 @@ export function matchesSideChatChoice(
     if (request?.verb && optionText(option.label) !== optionText(text)) return false;
     const labels = exactLabelPick(choice, text);
     if (labels) return labels.length === 1 && labels[0] === option;
-    if ((!request && isSideChatEditRequest(text)) || mixedSideChatEdit(text, item)) return false;
+    if (!request && editParts(text).some(({ part }) => isSideChatEditRequest(part, item)))
+      return false;
     const exact = exactOption(choice, text);
     if (exact.length) return exact.length === 1 && exact[0] === option;
     const terms = (candidate: typeof option) =>
@@ -700,16 +709,35 @@ function editWords(text: string) {
     .replace(/,? please$/u, "");
 }
 
-function isSideChatEditRequest(text: string) {
+function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
   const words = editWords(text);
-  return editVerb.test(words) || /^(?:undo|take back|revert|restore|put .+ back)\b/u.test(words);
+  if (/^(?:undo|take back|revert|restore|put .+ back)\b/u.test(words)) return true;
+  const verb = editVerb.exec(words)?.[0];
+  if (!verb) return false;
+  const { subject } = editSubject(words.slice(verb.length).trim());
+  return (
+    /\b(?:title|headline|status(?:summary)?|summary|why|reason|rationale|facts?)\b/u.test(
+      subject,
+    ) ||
+    item.facts?.some(({ k }) => optionText(k) === subject) ||
+    (removeVerb.test(verb) && item.choices.some(({ options }) => namedOption(options, subject)))
+  );
 }
 
-export function namesSideChatEdit(text: string) {
+export function namesSideChatEdit(text: string, edits?: readonly PersonEdit[] | null) {
+  const words = editWords(text);
+  if (words === "undo") return !!edits?.length;
+  const directive = editParts(words)[0]!.part.split(/\s+(?:because|since|as)\s+/u, 1)[0]!;
+  if (
+    /^(?:undo|take back|revert) (?:my |the |that |this )?(?:answer|pick|vote|choice)\b(?! (?:changes?|edits?)\b)/u.test(
+      directive,
+    )
+  )
+    return false;
   return (
     /\b(?:edits?|title|headline|status(?:summary)?|summary|why|reason|rationale|facts?|dropping|(?:option|choice) changes?|(?:restore|put|remove|drop) (?:the )?(?:option|choice))\b/u.test(
-      editWords(text),
-    ) || matchesSideChatTakeBackEdit(text)
+      directive,
+    ) || matchesSideChatTakeBackEdit(words)
   );
 }
 
@@ -740,7 +768,7 @@ function editParts(text: string) {
 export function mixedSideChatEdit(text: string, item: DecisionInboxItem) {
   const parts = editParts(text);
   return (
-    parts.some(({ part }) => isSideChatEditRequest(part)) &&
+    parts.some(({ part }) => isSideChatEditRequest(part, item)) &&
     parts.some(
       ({ part }) =>
         /^(?:go with|pick|choose|select|vote for|opt for|approve|answer|submit|close|withdraw|cancel the card|archive|use|take(?! back\b)|let['’]s do|ship)\b/u.test(
@@ -787,7 +815,7 @@ export function newestOpenEdit(edits: readonly PersonEdit[]) {
   const takenBack = new Set<string>();
   for (let index = edits.length - 1; index >= 0; index--) {
     const edit = edits[index]!;
-    if (edit.takesBack !== undefined) takenBack.add(edit.takesBack);
+    if (edit.takesBack != null) takenBack.add(edit.takesBack);
     else if (!takenBack.has(edit.saidInChat.messageId)) return edit;
   }
 }
@@ -836,7 +864,7 @@ export function sameEditFacts(
   raw: RemoteCardRecord["facts"],
   displayed: DecisionInboxItem["facts"],
 ) {
-  if (raw === undefined) return !displayed?.length;
+  if (raw == null) return !displayed?.length;
   return (
     Array.isArray(raw) &&
     raw.length === (displayed?.length ?? 0) &&
@@ -858,6 +886,15 @@ function literal(text: string) {
     .replace(/[.!?,;。！？…]+$/u, "");
 }
 
+function editSubject(target: string) {
+  const delimiter = / (?:to|as|with) | *: */u.exec(target);
+  const subject = target
+    .slice(0, delimiter?.index)
+    .trim()
+    .replace(/^(?:(?:the |this )?card['’]s |the |this |a )/u, "");
+  return { subject, delimiter };
+}
+
 function editClauses(text: string) {
   const clauses: EditClause[] = [];
   let shared: string | undefined;
@@ -866,13 +903,10 @@ function editClauses(text: string) {
     const action = verb ?? (joined ? shared : undefined);
     if (!action) return;
     const target = part.slice(verb?.length ?? 0).trim();
-    const delimiter = / (?:to|as|with) | *: */u.exec(target);
-    const subject = target
-      .slice(0, delimiter?.index)
-      .trim()
-      .replace(/^(?:(?:the |this )?card['’]s |the |this |a )/u, "");
+    const { subject, delimiter } = editSubject(target);
     if (!subject || /[?？؟\n\r"“”‘]/u.test(subject)) return;
     const clause: EditClause = { verb: action, subject };
+    shared = action;
     if (delimiter) {
       const value = target.slice(delimiter.index + delimiter[0].length).trim();
       const quoted = value.match(quotedValue)?.[0] === value;
@@ -884,10 +918,10 @@ function editClauses(text: string) {
           ))
       )
         return;
+      if (!quoted) shared = undefined;
       clause.replacement = value;
     }
     clauses.push(clause);
-    shared = action;
   }
   return clauses;
 }
@@ -1016,8 +1050,10 @@ const isSnapshot = Schema.is(
   Schema.Struct({
     title: Schema.String,
     statusSummary: Schema.optional(Schema.String),
-    why: Schema.optional(Schema.String),
-    facts: Schema.optional(Schema.Array(Schema.Struct({ k: Schema.String, v: Schema.String }))),
+    why: Schema.optional(Schema.NullOr(Schema.String)),
+    facts: Schema.optional(
+      Schema.NullOr(Schema.Array(Schema.Struct({ k: Schema.String, v: Schema.String }))),
+    ),
     choices: Schema.Array(Schema.Struct({ value: Schema.String, label: Schema.String })),
   }),
 );
@@ -1034,16 +1070,22 @@ export function sideChatEditReceipt(edit: PersonEdit, reversible: boolean, recov
   };
   change("Title", before.title, after.title);
   change("Status", before.statusSummary, after.statusSummary);
-  change("Why", before.why, after.why);
-  const facts = (snapshot: EditSnapshot) => new Map(snapshot.facts?.map(({ k, v }) => [k, v]));
-  const oldFacts = facts(before);
-  const newFacts = facts(after);
-  for (const [key, value] of oldFacts) {
-    if (!newFacts.has(key)) lines.push("Removed fact " + quoted(key) + ": " + quoted(value));
-    else change("Fact " + quoted(key), value, newFacts.get(key));
+  change("Why", before.why ?? undefined, after.why ?? undefined);
+  // Match unchanged occurrences first so a repeated label can't hide a removal or a change.
+  const remaining = [...(after.facts ?? [])];
+  const unmatched = (before.facts ?? []).filter(({ k, v }) => {
+    const index = remaining.findIndex((fact) => fact.k === k && fact.v === v);
+    if (index < 0) return true;
+    remaining.splice(index, 1);
+    return false;
+  });
+  for (const { k, v } of unmatched) {
+    const index = remaining.findIndex((fact) => fact.k === k);
+    if (index < 0) lines.push("Removed fact " + quoted(k) + ": " + quoted(v));
+    else change("Fact " + quoted(k), v, remaining.splice(index, 1)[0]!.v);
   }
-  for (const [key, value] of newFacts) {
-    if (!oldFacts.has(key)) lines.push("Added fact " + quoted(key) + ": " + quoted(value));
+  for (const { k, v } of remaining) {
+    lines.push("Added fact " + quoted(k) + ": " + quoted(v));
   }
   for (const option of before.choices) {
     if (!after.choices.some(({ value }) => value === option.value))

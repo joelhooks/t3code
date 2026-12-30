@@ -368,6 +368,8 @@ it("grades exact edit fields, the full receipt and the subsequent card", () => {
         input: { ...write.input, patch: { title: "Choose a layout", dropChoice: "C" } },
       };
       assert.isNotEmpty(grade([read, extra, show], receipt));
+    }
+    if (testCase.id.endsWith("-extra") || testCase.id.endsWith("-take-back")) {
       assert.isNotEmpty(grade([read, write, show], receipt.split("Answer this")[0]!));
     }
   }

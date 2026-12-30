@@ -160,8 +160,8 @@ export interface SaidInChat {
 export interface EditSnapshot {
   readonly title: string;
   readonly statusSummary?: string;
-  readonly why?: string;
-  readonly facts?: ReadonlyArray<DecisionInboxFact>;
+  readonly why?: string | null;
+  readonly facts?: ReadonlyArray<DecisionInboxFact> | null;
   readonly choices: ReadonlyArray<RemoteCardChoiceOption>;
 }
 
@@ -171,7 +171,7 @@ export interface PersonEdit {
   readonly saidInChat: SaidInChat;
   readonly before?: EditSnapshot;
   readonly after?: EditSnapshot;
-  readonly takesBack?: string;
+  readonly takesBack?: string | null;
 }
 
 interface EditInput {
@@ -192,7 +192,7 @@ export interface RemoteCardRecord {
   readonly bucket?: string;
   readonly need?: string;
   readonly title: string;
-  readonly why?: string;
+  readonly why?: string | null;
   readonly body?: string;
   readonly statusSummary?: string;
   readonly stakes?: string;
@@ -210,7 +210,7 @@ export interface RemoteCardRecord {
   readonly reversible?: { readonly value: boolean; readonly why?: string } | null;
   readonly assumes?: ReadonlyArray<string>;
   readonly refs?: ReadonlyArray<unknown>;
-  readonly facts?: ReadonlyArray<unknown>;
+  readonly facts?: ReadonlyArray<unknown> | null;
   readonly notes?: ReadonlyArray<RemoteCardNote>;
   readonly sideChatRef?: DecisionInboxSideChatRef | null;
   readonly snoozeReason?: string | null;
@@ -634,6 +634,14 @@ export function mapRemoteCardRecord(record: RemoteCardRecord): DecisionInboxItem
   };
 }
 
+function normalizeEditFields(raw: RawRecord) {
+  if (raw.why !== null && raw.facts !== null) return raw;
+  const fields = { ...raw };
+  if (fields.why === null) delete fields.why;
+  if (fields.facts === null) delete fields.facts;
+  return fields;
+}
+
 function parseRemoteCardRecord(raw: unknown): RemoteCardRecord | null {
   if (!isRawRecord(raw)) return null;
   if (
@@ -644,7 +652,17 @@ function parseRemoteCardRecord(raw: unknown): RemoteCardRecord | null {
   ) {
     return null;
   }
-  return raw as unknown as RemoteCardRecord;
+  const record = normalizeEditFields(raw);
+  if (!Array.isArray(record.personEdits)) return record as unknown as RemoteCardRecord;
+  const personEdits = record.personEdits.map((entry: unknown) => {
+    if (!isRawRecord(entry)) return entry;
+    const edit = { ...entry };
+    if (edit.takesBack === null) delete edit.takesBack;
+    if (isRawRecord(edit.before)) edit.before = normalizeEditFields(edit.before);
+    if (isRawRecord(edit.after)) edit.after = normalizeEditFields(edit.after);
+    return edit;
+  });
+  return { ...record, personEdits } as unknown as RemoteCardRecord;
 }
 
 function extractCommandRecord(payload: unknown): {
@@ -1176,7 +1194,9 @@ export function createRemoteDecisionInboxClient(
           entry.saidInChat.delegated === false &&
           entry.before &&
           entry.after &&
-          entry.takesBack === ("editMessageId" in request ? request.editMessageId : undefined),
+          ("editMessageId" in request
+            ? entry.takesBack === request.editMessageId
+            : entry.takesBack == null),
       )
     )
       return yield* new DecisionInboxSideChatError({ code: "outcome_unknown" });

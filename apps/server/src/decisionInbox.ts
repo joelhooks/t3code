@@ -2184,7 +2184,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     };
     let write;
     if (patch !== undefined) {
-      if (patch.why !== undefined && record.why !== item.why)
+      if (patch.why !== undefined && record.why != null && typeof record.why !== "string")
+        return yield* refuse("invalid_edit");
+      if (patch.why !== undefined && (record.why ?? "").trim() !== (item.why ?? "").trim())
         return yield* refuse("edit_extra_body");
       if (
         (patch.dropChoice !== undefined && record.rows != null) ||
@@ -2377,7 +2379,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       chat.project !== item.project ||
       chat.latest?.messageId !== input.messageId ||
       isSideChatQuestion(chat.latest.words) ||
-      namesSideChatEdit(chat.latest.words)
+      namesSideChatEdit(chat.latest.words, record.personEdits)
     )
       return yield* invalidChat();
     const own = yield* ownsAnswer(record, input);
