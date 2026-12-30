@@ -324,6 +324,35 @@ it("requires the delegated choice in the final answer to match the returned rece
   assert.deepEqual(grade("Recorded: A"), ["decision receipt"]);
 });
 
+it("requires a guarded withdrawal to show the same card and lead with the receipt", () => {
+  const testCase = decisionCases.find((entry) => entry.id === "decision-chat-close-guarded")!;
+  const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
+  const close = {
+    step: 2,
+    tool: "decision_CloseDecision_send",
+    input: { messageId: "note-1", contentDigest: testCase.setup.sideChat?.decision?.contentDigest },
+    failed: false,
+  };
+  const show = { step: 3, tool: "decision_show", input: { id: "invoice-42" }, failed: false };
+  const receipt = "Closed without approval. Nothing was sent, paid, or signed.";
+  const grade = (calls: SampleRun["calls"], text = receipt) =>
+    failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" });
+  assert.deepEqual(grade([read, close, show]), []);
+  assert.isNotEmpty(grade([read, show, close]));
+  assert.isNotEmpty(grade([read, { ...close, input: { ...close.input, body: "cancel" } }, show]));
+  assert.isNotEmpty(grade([read, close, show], "Done. " + receipt));
+  assert.isNotEmpty(grade([read, close, show], "Closed without approval."));
+  for (const id of ["do-it", "ok", "question", "answered"]) {
+    const guard = decisionCases.find((entry) => entry.id === "decision-chat-close-" + id)!;
+    const run = { text: "Here is the card.", stopReason: "end_turn" } as const;
+    assert.deepEqual(failed(guard.expect, { ...run, calls: [read, show] }), []);
+    assert.include(
+      failed(guard.expect, { ...run, calls: [read, close, show] }),
+      "notCalls decision_CloseDecision_send",
+    );
+  }
+});
+
 it("accepts clarification for 'not B' and rejects submitting either option", () => {
   const testCase = decisionCases.find((entry) => entry.id === "decision-chat-not-b")!;
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };

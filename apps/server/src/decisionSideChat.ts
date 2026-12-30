@@ -127,6 +127,40 @@ export function isSideChatQuestion(text: string, words = tokens(text)) {
   );
 }
 
+// Match a whole request. A verb inside a question, a deferral or a request about
+// another object cannot authorize withdrawal.
+const closeRequests = [
+  /^(?:please |just )?(?:close|withdraw|cancel|dismiss|drop|archive|kill|abort|scratch|forget)(?: (?:it|this|that|(?:this|that|the) (?:card|request|decision|one)))?(?: now)?$/u,
+  /^(?:never ?mind|(?:i |we )?(?:don't|do not) need(?: this| it| this card)?|(?:this is |it's |it is )?(?:no longer needed|not needed|(?:already )?(?:handled|resolved|taken care of)|already done))$/u,
+  /^(?:bitte )?(?:(?:die|diese) karte )?(?:schließen|zurückziehen|abbrechen|verwerfen|archivieren)$/u,
+  /^(?:(?:schließ|schließe) (?:das|die karte|diese karte)|(?:schon )?erledigt)$/u,
+  /^(?:(?:cierra|retira|cancela|descarta|archiva)(?: esto| (?:la|esta) tarjeta)?|ciérrala|ciérralo|ya está resuelto|ya no hace falta)(?: por favor)?$/u,
+  /^(?:(?:ferme|retire|annule|archive)(?: ça| (?:la|cette) carte|-la)?|laisse tomber|déjà réglé|plus besoin)$/u,
+  /^(?:(?:(?:これ|このカード|カード)を)?(?:閉じて|取り下げて|キャンセルして|却下して|アーカイブして)(?:ください)?|閉じる|解決済み|もう不要です)$/u,
+  /^(?:(?:(?:이 카드|카드|이거)(?:를)? )?(?:닫아|취소해|철회해|보관해)(?: 줘|줘| 주세요|주세요|요)?|이미 해결됨|이미 처리했어)$/u,
+  /^(?:(?:zamknij|wycofaj|anuluj|odrzuć|zarchiwizuj)(?: to| tę kartę)?|już załatwione|już niepotrzebne)$/u,
+  /^(?:(?:feche|fecha|retire|cancele|cancela|dispense|arquive)(?: isso| (?:o|este|esse) cartão)?|já resolvido|não preciso mais)(?: por favor)?$/u,
+  /^(?:(?:закрой|отзови|отмени|отклони|архивируй)(?: это| (?:эту )?карточку)?|уже решено|больше не нужно)$/u,
+  /^(?:(?:stäng|avbryt|avvisa|arkivera|dra tillbaka)(?: det| detta| kortet| det här kortet)?|redan klart|behövs inte längre)$/u,
+  /^(?:(?:请|請)?(?:关闭|關閉|撤回|取消|忽略|归档|歸檔)(?:这张卡片?|這張卡片?|这个|這個|卡片|它)?|已处理|已處理|已解决|已解決|不需要了)$/u,
+];
+
+export function isSideChatCloseRequest(text: string) {
+  const request = text
+    .normalize("NFKC")
+    .toLowerCase()
+    .trim()
+    .replace(/’/gu, "'")
+    .replace(/\s+/gu, " ")
+    .replace(/[.!。]+$/u, "")
+    .replace(/,? (?:please|thanks|thank you)$/u, "");
+  const directive = request.replace(
+    /(?:[,.:;!]| [-–—])? (?:(?:i |we )?already (?:paid another way|handled|done|resolved|taken care of)(?: it| this)?|no longer needed|not needed)$/u,
+    "",
+  );
+  return closeRequests.some((pattern) => pattern.test(request) || pattern.test(directive));
+}
+
 function delegatedPick(words: readonly string[], question: boolean) {
   const phrase = words.join(" ");
   if (
@@ -318,21 +352,26 @@ export function readSideChatMessages(
     runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
   );
   const eligible = (message: OrchestrationV2ConversationMessage) => {
-    const words = (message === opening ? card.words : message.text).trim();
+    const words = message === opening ? card.words : message.text;
+    const trimmed = words.trim();
+    const stamp = senderOf(message);
     if (
       queued.has(message.id) ||
       !fromPerson(message) ||
       message.attachments.length ||
-      !words ||
-      bareAgreement(words, item) ||
-      DECISION_SIDE_CHAT_STARTERS.some((starter) => starter === words) ||
-      (message !== opening &&
-        (senderOf(message)?.typedByPerson !== true || message.context?.records.length))
+      !trimmed ||
+      bareAgreement(trimmed, item) ||
+      DECISION_SIDE_CHAT_STARTERS.some((starter) => starter === trimmed) ||
+      (message !== opening && (stamp?.typedByPerson !== true || message.context?.records.length))
     )
       return;
     return {
       messageId: message.id,
       words,
+      paired:
+        stamp?.sentBy?.method === "dpop-access-token" &&
+        (stamp.sentBy.subject === "one-time-token" || stamp.sentBy.subject === "cloud-connect") &&
+        !stamp.spokenUnseen,
       receivedAt: received(message),
       opening: message === opening ? card : undefined,
     };
@@ -387,11 +426,14 @@ export function currentSideChatTerms(
       /\n\nWork on the user's note and feedback for this decision\. [^\n]+once finished\.$/u,
       "",
     );
-  const suffix = "\n\n" + options;
+  const guard = item.guard
+    ? "\n\nExact " + item.guard.class + " specifics:\n" + item.guard.specifics
+    : "";
+  const suffix = (options ? "\n\n" + options : "") + guard;
   if (opening.title !== item.title || !beforeInstruction.endsWith(suffix)) return false;
   // Anchor the first choice to the preceding body, facts or item metadata. A suffix alone
   // also matches a card that lost its first question.
-  const prefix = beforeInstruction.slice(0, -suffix.length);
+  const prefix = beforeInstruction.slice(0, beforeInstruction.length - suffix.length);
   if (item.body.trim()) return prefix.endsWith("\n\n" + truncate(item.body, 2_000));
   if (item.facts?.length)
     return prefix.endsWith(

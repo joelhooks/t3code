@@ -21,7 +21,12 @@ export const layer = McpToolAccess.toLayer(DecisionShowToolkit, {
           (ref) =>
             ({
               ...ref,
-              message: ref.status === "answered" ? "Answer recorded" : DECISION_SHOW_TITLE,
+              message:
+                ref.status === "closed"
+                  ? "Closed without approval"
+                  : ref.status === "answered"
+                    ? "Answer recorded"
+                    : DECISION_SHOW_TITLE,
             }) as const,
         ),
         Effect.mapError(

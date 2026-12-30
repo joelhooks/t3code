@@ -11,13 +11,13 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const DecisionShowTool = Tool.make("decision_show", {
   description:
-    'Show a waiting decision or this side chat’s recorded answer. Pass only its unique item ID or the exact JSON key ["project","itemId"] as a string. Report a missing ID instead of recreating the decision in HTML.',
+    'Show a waiting decision or this side chat’s answer or withdrawal. Pass its item ID or exact JSON key ["project","itemId"] as a string. Report missing IDs. Never recreate cards in HTML.',
   parameters: Schema.Struct({ id: TrimmedNonEmptyString }),
   success: Schema.Struct({
     project: Schema.String,
     itemId: Schema.String,
-    message: Schema.Literals([DECISION_SHOW_TITLE, "Answer recorded"]),
-    status: Schema.optionalKey(Schema.Literal("answered")),
+    message: Schema.Literals([DECISION_SHOW_TITLE, "Answer recorded", "Closed without approval"]),
+    status: Schema.optionalKey(Schema.Literals(["answered", "closed"])),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "error",

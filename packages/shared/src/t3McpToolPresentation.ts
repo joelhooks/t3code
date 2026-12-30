@@ -468,6 +468,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Record", "Recording", "Recorded", "a side-chat decision"],
     "question-respond",
   ),
+  decision_CloseDecision_send: tool(
+    ["Close", "Closing", "Closed", "a decision without approval"],
+    "question-respond",
+  ),
   decision_UndoDecision_send: tool(
     ["Undo", "Undoing", "Undid", "a side-chat decision"],
     "question-respond",

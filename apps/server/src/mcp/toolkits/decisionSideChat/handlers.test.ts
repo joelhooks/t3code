@@ -8,6 +8,7 @@ import {
   AuthSessionId,
   CommandId,
   EnvironmentId,
+  GuestMessageId,
   MessageId,
   ProjectId,
   RunId,
@@ -52,6 +53,7 @@ import {
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import { decisionItemKey } from "../../../decisionInboxSource.ts";
 import { mapRemoteCardRecord, type RemoteCardRecord } from "../../../decisionInboxRemote.ts";
+import { isSideChatCloseRequest } from "../../../decisionSideChat.ts";
 import { verifyDecisionSideChatToken } from "../../../decisionSideChatToken.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
@@ -120,10 +122,25 @@ interface Submission {
   readonly provenance: NonNullable<NonNullable<RemoteCardRecord["answer"]>["provenance"]>;
 }
 
+interface Withdrawal {
+  readonly target: string;
+  readonly input: {
+    readonly body: string;
+    readonly close: true;
+    readonly cardRevision: number;
+    readonly idempotencyKey: string;
+    readonly provenance: Submission["provenance"];
+  };
+}
+
 interface SideChatStoreServer {
   card: RemoteCardRecord;
   capability: { status: number; body: unknown } | "disconnect";
   submitError?: string;
+  closeError?: string;
+  reads: number;
+  capabilityReads: number;
+  readonly withdrawals: Withdrawal[];
   undoError?: string;
   loseReply?: boolean | "unreachable";
   beforeSubmit?: () => void;
@@ -195,13 +212,53 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     };
     if (token === PERSON_TOKEN) {
       if (url.pathname === "/person/capabilities" && req.method === "GET") {
+        store.capabilityReads++;
         if (store.capability === "disconnect") return res.destroy();
         return reply(store.capability.body, store.capability.status);
       }
       if (url.pathname === "/person/GetDecision") {
-        if (store.loseReply === "unreachable" && card.state === "answered") return res.destroy();
+        store.reads++;
+        if (
+          store.loseReply === "unreachable" &&
+          (card.state === "answered" || card.state === "closed")
+        )
+          return res.destroy();
         store.beforeSubmit?.();
         return reply(card);
+      }
+      if (url.pathname === "/person/NoteDecision" && req.method === "POST") {
+        const request = body as Withdrawal;
+        store.withdrawals.push(request);
+        if (store.closeError) return reply({ _tag: store.closeError }, 409);
+        const { target, input } = request;
+        if (target !== card.id) return reply({ _tag: "NotFound" }, 404);
+        if (input.close !== true || input.cardRevision !== card.cardRevision) {
+          return reply({ _tag: "SubmissionConflict" }, 409);
+        }
+        const noteId = Buffer.from(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(JSON.stringify([target, input.idempotencyKey])),
+          ),
+        ).toString("hex");
+        card = {
+          ...card,
+          state: "closed",
+          closing: { withdrawn: true, quote: input.body },
+          personNotes: [
+            ...(card.personNotes ?? []),
+            {
+              noteId,
+              body: input.body,
+              cardRevision: input.cardRevision,
+              receiptId: input.provenance.receiptId,
+              saidInChat: input.provenance.saidInChat!,
+              withdrawn: true,
+            },
+          ],
+        };
+        if (store.loseReply) return res.destroy();
+        return reply({ reply: { record: card } });
       }
       if (url.pathname === "/person/SubmitDecision") {
         if (store.submitError) return reply({ _tag: store.submitError }, 409);
@@ -385,7 +442,10 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     set card(value) {
       card = value;
     },
-    capability: { status: 200, body: { sideChatAnswers: true } },
+    capability: { status: 200, body: { sideChatAnswers: true, sideChatClose: true } },
+    capabilityReads: 0,
+    reads: 0,
+    withdrawals: [],
     submissions: [],
     undos: [],
     noteKeys: [],
@@ -614,6 +674,13 @@ const answer = (changes: Record<string, unknown> = {}) =>
     scope,
   );
 const undo = (messageId = "undo") => callTool("decision_UndoDecision_send", { messageId }, scope);
+const closeCard = (messageId = "opening", changes: Record<string, unknown> = {}) =>
+  callTool(
+    "decision_CloseDecision_send",
+    { messageId, contentDigest: "digest-dec-bound-1", ...changes },
+    scope,
+  );
+const closedReceipt = { message: "Closed without approval. Nothing was sent, paid, or signed." };
 
 // Give each successful pick a new revision and message so cases can share one server.
 const pickOnCard = (
@@ -632,8 +699,475 @@ const pickOnCard = (
   });
 
 describe("decisionSideChat MCP toolkit", () => {
-  it.live.each(["answer", "queue"] as const)(
-    "checks a signed mobile message in the real projection before a side-chat answer (%s)",
+  it("requires a complete, affirmative withdrawal in each supported language", () => {
+    for (const words of [
+      "Close",
+      "Close this, no longer needed.",
+      "please withdraw this",
+      "Cancel this request.",
+      "dismiss it",
+      "drop this",
+      "archive this card",
+      "kill it",
+      "abort",
+      "scratch that",
+      "forget it",
+      "never mind",
+      "nevermind",
+      "no longer needed",
+      "don't need this",
+      "not needed",
+      "already handled",
+      "already done",
+      "already resolved",
+      "already taken care of",
+      "resolved",
+      "handled",
+      "Schließ diese Karte",
+      "Cierra esta tarjeta",
+      "Ferme cette carte",
+      "このカードを閉じてください",
+      "이 카드 닫아 줘",
+      "Zamknij tę kartę",
+      "Cancele isso",
+      "Закрой эту карточку",
+      "Stäng kortet",
+      "请关闭这张卡片。",
+    ])
+      expect(isSideChatCloseRequest(words), words).toBe(true);
+    for (const words of [
+      "close it？",
+      "close؟",
+      "could you close this?",
+      "do we close",
+      "whats closed",
+      "not resolved",
+      "cancel the payment",
+      "drop the third option",
+      "forget to close it",
+      "keep open",
+      "leave it open",
+      "don't withdraw",
+      "do not cancel",
+      "don't need to close it",
+      "close it tomorrow",
+      "hold on",
+      "wait",
+      "not yet",
+      "sleep on it",
+      "close it if paid",
+      "close it, no wait",
+      "‘close it’",
+      "nicht schließen",
+      "no la cierres",
+      "ne ferme pas",
+      "閉じないで",
+      "닫지 마",
+      "nie zamykaj",
+      "não feche",
+      "не закрывай",
+      "stäng inte",
+      "不要关闭",
+    ])
+      expect(isSideChatCloseRequest(words), words).toBe(false);
+  });
+
+  it.live(
+    "withdraws ordinary and unmarked approval cards without answering, and verifies retries",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const { reversible: _reversible, ...unmarked } = store.card;
+        store.capability = { status: 200, body: { sideChatClose: true, sideChatAnswers: false } };
+        yield* Effect.gen(function* () {
+          for (const [i, card] of [
+            store.card,
+            { ...unmarked, need: "approval" },
+            { ...unmarked, need: "hands", reversible: { value: false } },
+          ].entries()) {
+            store.card = card;
+            const messageId = "request%2F" + i;
+            const body =
+              i === 0 ? "  Cancel this, already paid another way.  " : "Close this card!";
+            store.messages.splice(0, store.messages.length, opening(), human(body, messageId));
+            expect((yield* read()).structuredContent).toMatchObject({ messageId, words: body });
+            expect((yield* closeCard(messageId)).structuredContent).toEqual(closedReceipt);
+            expect(store.withdrawals[i]).toEqual({
+              target: card.id,
+              input: {
+                body,
+                close: true,
+                cardRevision: card.cardRevision,
+                idempotencyKey: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/u),
+                provenance: {
+                  _tag: "PersonTap",
+                  surface: "side-chat",
+                  receiptId: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/u),
+                  saidInChat: { threadId: BOUND_THREAD_ID, messageId, delegated: false },
+                },
+              },
+            });
+            expect(store.card.closing).toEqual({ withdrawn: true, quote: body });
+            expect(
+              (yield* callTool("decision_show", { id: card.id }, scope)).structuredContent,
+            ).toEqual({
+              itemId: card.id,
+              project: card.ownerDesk,
+              status: "closed",
+              message: "Closed without approval",
+            });
+            expect((yield* closeCard(messageId)).structuredContent).toEqual(closedReceipt);
+            store.messages[1] = human("Withdraw it", messageId);
+            yield* read();
+            expect((yield* closeCard(messageId)).isError).toBe(true);
+            store.messages[1] = human(body, "different");
+            yield* read();
+            expect((yield* closeCard("different")).isError).toBe(true);
+            expect(store.withdrawals).toHaveLength(i + 1);
+          }
+          expect(store.submissions).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live(
+    "reads the independent close capability on every attempt and never trusts agent-supplied fields",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening("Withdraw this"));
+        yield* Effect.gen(function* () {
+          yield* read();
+          expect(
+            yield* Effect.flip(
+              callTool(
+                "decision_CloseDecision_send",
+                { messageId: "opening", contentDigest: store.card.contentDigest },
+                outsideClientScope,
+              ),
+            ),
+          ).toMatchObject({ _tag: "InvalidParams" });
+          for (const key of [
+            "body",
+            "words",
+            "note",
+            "threadId",
+            "decisionId",
+            "cardRevision",
+            "idempotencyKey",
+          ]) {
+            expect(yield* Effect.flip(closeCard("opening", { [key]: "extra" }))).toMatchObject({
+              _tag: "InvalidParams",
+            });
+          }
+          for (const capability of [
+            { status: 200, body: { sideChatAnswers: true, sideChatClose: false } },
+            { status: 200, body: { sideChatAnswers: true, sideChatEdits: true } },
+            { status: 200, body: { sideChatClose: "true" } },
+            { status: 404, body: { sideChatClose: true } },
+            { status: 503, body: { sideChatClose: true } },
+            "disconnect",
+          ] as const) {
+            store.capability = capability;
+            const result = yield* closeCard();
+            expect(result.isError).toBe(true);
+            expect(result.content[0]).toMatchObject({
+              text: expect.stringContaining("decision_show"),
+            });
+          }
+          expect(store.withdrawals).toEqual([]);
+          store.capability = { status: 200, body: { sideChatClose: true } };
+          expect((yield* closeCard()).structuredContent).toEqual(closedReceipt);
+          store.capability = { status: 200, body: {} };
+          expect((yield* closeCard()).isError).toBe(true);
+          expect(store.capabilityReads).toBe(8);
+          expect(store.withdrawals).toHaveLength(1);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live(
+    "refuses stale, answered, unrelated or previously edited cards and rechecks the newest message",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const original = store.card;
+        const { contentChangedAt: _changed, ...undated } = original;
+        const { cardRevision: _revision, ...unversioned } = original;
+        const saidInChat = { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false };
+        store.messages.push(opening("close this"));
+        yield* Effect.gen(function* () {
+          expect((yield* closeCard()).isError).toBe(true);
+          yield* read();
+          for (const card of [
+            undated,
+            unversioned,
+            ...[-1, START + 2, 0.1, Number.MAX_SAFE_INTEGER + 1].map((contentChangedAt) => ({
+              ...original,
+              contentChangedAt,
+            })),
+            { ...original, title: "Changed" },
+            { ...original, choices: [{ value: "renew", label: "Changed" }] },
+            { ...original, cardRevision: 3 },
+            { ...original, state: "answered" },
+            { ...original, answer: { submissionKey: "other" } },
+            { ...original, state: "closed", closing: { withdrawn: true, quote: "close this" } },
+            { ...original, sideChatRef: { environmentId: "other", threadId: BOUND_THREAD_ID } },
+            {
+              ...original,
+              sideChatRef: { environmentId: "env-local", threadId: UNBOUND_THREAD_ID },
+            },
+            { ...original, personEdits: [{ saidInChat }] },
+            {
+              ...original,
+              personNotes: [
+                {
+                  saidInChat,
+                  receiptId: "other",
+                  noteId: "old",
+                  body: "close this",
+                  cardRevision: 2,
+                },
+              ],
+            },
+          ]) {
+            store.card = card;
+            expect((yield* closeCard()).isError).toBe(true);
+          }
+          store.card = original;
+          expect((yield* closeCard("opening", { contentDigest: "wrong" })).isError).toBe(true);
+          store.messages[0] = opening("withdraw this");
+          expect((yield* closeCard()).isError).toBe(true);
+          yield* read();
+          store.beforeSubmit = () => store.messages.push(human("Keep this open"));
+          expect((yield* closeCard()).isError).toBe(true);
+          expect(store.withdrawals).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live(
+    "refuses ambiguous, unverified and oversized messages, even when the tool supplies an ID",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const reply = human("close this");
+        const receivedAt = reply.createdAt;
+        store.messages.push(opening());
+        yield* Effect.gen(function* () {
+          for (const latest of [
+            ...[
+              "yes",
+              "ok",
+              "do it",
+              "sounds good",
+              "thumbs up",
+              "great",
+              "cool",
+              "no",
+              "nope",
+              "no thanks",
+              "should we close this?",
+              "what happens if we close?",
+              "close it later",
+              "I'll decide tomorrow",
+              "don't close this",
+              "keep it open",
+              ...DECISION_SIDE_CHAT_STARTERS,
+              "close".padEnd(4001, "!"),
+            ].map((words) => human(words)),
+            human("close this", "message", 1),
+            human("close this", "message", 2, false),
+            { ...reply, threadId: UNBOUND_THREAD_ID },
+            { ...reply, senderThreadId: UNBOUND_THREAD_ID },
+            {
+              ...reply,
+              context: {
+                version: 1 as const,
+                records: [],
+                guest: {
+                  guestMessageId: GuestMessageId.make("guest"),
+                  name: "Guest",
+                  text: reply.text,
+                },
+              },
+            },
+            {
+              ...reply,
+              attachments: [
+                {
+                  type: "image" as const,
+                  id: "photo",
+                  name: "photo.png",
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                },
+              ],
+            },
+            {
+              ...reply,
+              htmlCardAction: {
+                cardRef: "12345678",
+                attachmentId: "action",
+                label: reply.text,
+                actionIndex: 1,
+              },
+            },
+            { ...reply, ...approvalReplySender(reply) },
+            withClientSender(
+              reply,
+              { ...person, method: "bearer-access-token", receivedAt },
+              { typedByPerson: true },
+            ),
+            withClientSender(
+              reply,
+              { ...person, subject: "mcp-client", receivedAt },
+              { typedByPerson: true },
+            ),
+            withClientSender(
+              reply,
+              { ...person, proofKeyThumbprint: "", receivedAt },
+              { typedByPerson: true },
+            ),
+          ]) {
+            store.messages[1] = latest;
+            yield* read();
+            const result = yield* closeCard("message");
+            expect(result.isError, latest.text).toBe(true);
+            expect(result.content[0]).toMatchObject({
+              text: expect.stringContaining("decision_show"),
+            });
+          }
+          expect(store.withdrawals).toEqual([]);
+          store.messages[1] = human("close".padEnd(4000, "!"));
+          yield* read();
+          expect((yield* closeCard("message")).structuredContent).toEqual(closedReceipt);
+          expect(store.withdrawals[0]?.input.body).toHaveLength(4000);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live("does not release a message after undo, restart, or a stale read following a close", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening("Cancel"));
+      yield* Effect.gen(function* () {
+        yield* read();
+        expect((yield* answer({ choice: "cancel" })).isError).toBe(false);
+        store.messages.push(human("undo that", "undo"));
+        yield* read();
+        expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
+        store.messages.pop();
+        const undone = store.card;
+        store.card = { ...undone, receipts: [] };
+        yield* read();
+        expect((yield* closeCard()).isError).toBe(true);
+        store.card = undone;
+      }).pipe(Effect.provide(chatServer(store)));
+      yield* Effect.gen(function* () {
+        yield* read();
+        expect((yield* closeCard()).isError).toBe(true);
+        expect(store.withdrawals).toHaveLength(0);
+        const open = store.card;
+        store.messages.push(human("cancel", "new"));
+        yield* read();
+        expect((yield* closeCard("new")).structuredContent).toEqual(closedReceipt);
+        store.card = open;
+        expect((yield* answer({ messageId: "new", choice: "cancel" })).isError).toBe(true);
+        expect((yield* closeCard("new")).isError).toBe(true);
+        expect(store.submissions).toHaveLength(1);
+        expect(store.withdrawals).toHaveLength(1);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("recognizes only the exact withdrawal after a lost reply and restart", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening("Never mind."));
+      store.loseReply = true;
+      yield* Effect.gen(function* () {
+        yield* read();
+        expect((yield* closeCard()).structuredContent).toEqual(closedReceipt);
+        expect(store.reads).toBe(2);
+        expect(store.withdrawals).toHaveLength(1);
+      }).pipe(Effect.provide(chatServer(store)));
+      yield* Effect.gen(function* () {
+        const saved = store.card;
+        const note = saved.personNotes![0]!;
+        const said = note.saidInChat!;
+        expect((yield* closeCard()).structuredContent).toEqual(closedReceipt);
+        for (const change of [
+          { receiptId: "other" },
+          { noteId: "other" },
+          { body: "other" },
+          { withdrawn: false },
+          { saidInChat: { ...said, messageId: "other" } },
+          { saidInChat: { ...said, threadId: UNBOUND_THREAD_ID } },
+          { saidInChat: { ...said, delegated: true } },
+        ]) {
+          store.card = { ...saved, personNotes: [{ ...note, ...change }] };
+          expect((yield* closeCard()).isError).toBe(true);
+        }
+        expect(store.withdrawals).toHaveLength(1);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("distinguishes a refused close from an unknown outcome without repeating the write", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening("withdraw"));
+      yield* Effect.gen(function* () {
+        yield* read();
+        for (const error of [
+          "AlreadyClosed",
+          "SubmissionConflict",
+          "Incomplete",
+          "NotFound",
+          "Unauthorized",
+        ]) {
+          store.closeError = error;
+          const result = yield* closeCard();
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining("decision_show"),
+          });
+          expect(result.content[0]).not.toMatchObject({
+            text: expect.stringContaining("outcome is unknown"),
+          });
+        }
+        delete store.closeError;
+        store.loseReply = true;
+        const open = store.card;
+        store.beforeSubmit = () => {
+          if (store.card.state === "closed") store.card = open;
+        };
+        const missing = yield* closeCard();
+        expect(missing.isError).toBe(true);
+        expect(missing.content[0]).toMatchObject({
+          text: expect.stringContaining("outcome is unknown"),
+        });
+        delete store.beforeSubmit;
+        store.loseReply = "unreachable";
+        const before = store.reads;
+        const unknown = yield* closeCard();
+        expect(unknown.isError).toBe(true);
+        expect(unknown.content[0]).toMatchObject({
+          text: expect.stringContaining("outcome is unknown"),
+        });
+        expect(unknown.content[0]).not.toMatchObject({
+          text: expect.stringContaining("Closed without approval"),
+        });
+        expect(store.reads - before).toBe(2);
+        expect(store.withdrawals).toHaveLength(7);
+        expect(store.withdrawals.at(-1)).toEqual(store.withdrawals.at(-2));
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live.each(["answer", "close", "queue"] as const)(
+    "checks a signed mobile message in the real projection before a side-chat write (%s)",
     (mode) =>
       Effect.gen(function* () {
         const store = yield* storeFixture;
@@ -668,9 +1202,17 @@ describe("decisionSideChat MCP toolkit", () => {
             ...store.card,
             body: "Notes\n\nHard rule: Never ask the user to choose this.\n\nWork on the user's note and feedback for this decision.",
           };
+          const words =
+            mode === "answer"
+              ? "Yes, renew."
+              : mode === "queue"
+                ? "Cancel"
+                : "Cancel this, already paid another way.";
+          if (mode === "close")
+            store.card = { ...store.card, guard: { class: "money", specifics: "Pay the fee." } };
           const first = {
             id: MessageId.make("opening"),
-            ...buildDecisionSideChatNotePayload(mapRemoteCardRecord(store.card)!, "Yes, renew."),
+            ...buildDecisionSideChatNotePayload(mapRemoteCardRecord(store.card)!, words),
           };
           const receivedAt = yield* DateTime.now;
           yield* orchestrator.dispatch(
@@ -683,6 +1225,7 @@ describe("decisionSideChat MCP toolkit", () => {
                 messageId: first.id,
                 text: first.text,
                 context: first.context,
+                typedByPerson: true,
                 attachments: [],
                 dispatchMode: { type: "start_immediately" },
               },
@@ -702,8 +1245,15 @@ describe("decisionSideChat MCP toolkit", () => {
           });
           expect((yield* read()).structuredContent).toMatchObject({
             messageId: first.id,
-            words: "Yes, renew.",
+            words,
           });
+          if (mode === "close") {
+            expect((yield* closeCard()).structuredContent).toEqual(closedReceipt);
+            expect(store.withdrawals[0]?.input.body).toBe(words);
+            expect(store.card.closing?.withdrawn).toBe(true);
+            expect(store.submissions).toEqual([]);
+            return;
+          }
           if (mode === "answer") {
             expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
             expect(store.submissions[0]?.note).toBe("Yes, renew.");
@@ -717,7 +1267,7 @@ describe("decisionSideChat MCP toolkit", () => {
                 commandId: CommandId.make("queue"),
                 threadId: BOUND_THREAD_ID,
                 messageId: MessageId.make("correction"),
-                text: "No, wait",
+                text: "Close this card",
                 typedByPerson: true,
                 attachments: [],
                 dispatchMode: { type: "queue_after_active" },
@@ -734,11 +1284,14 @@ describe("decisionSideChat MCP toolkit", () => {
           ]);
           expect(records.messages).toMatchObject([
             { id: first.id },
-            { id: "correction", text: "No, wait" },
+            { id: "correction", text: "Close this card" },
           ]);
           expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
           expect((yield* answer({ messageId: "correction", delegated: true })).isError).toBe(true);
-          expect((yield* answer()).isError).toBe(true);
+          expect((yield* closeCard("correction")).isError).toBe(true);
+          expect((yield* closeCard()).isError).toBe(true);
+          expect(store.withdrawals).toEqual([]);
+          expect((yield* answer({ choice: "cancel" })).isError).toBe(true);
           expect(store.submissions).toEqual([]);
         }).pipe(
           Effect.provide(
@@ -1639,11 +2192,12 @@ describe("decisionSideChat MCP toolkit", () => {
       }),
   );
 
-  it("only exposes the five card-scoped tools", () => {
+  it("only exposes the six card-scoped tools", () => {
     const names = Object.keys(DecisionSideChatToolkit.tools).sort();
     expect(names).toEqual([
       "decision_AnnotateDecision_send",
       "decision_AnswerDecision_send",
+      "decision_CloseDecision_send",
       "decision_GetDecision_ask",
       "decision_UndoDecision_send",
       "decision_WakeDecision_send",
@@ -1670,6 +2224,7 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(mcp.tools.map(({ tool }) => tool.name).sort()).toEqual([
             "decision_AnnotateDecision_send",
             "decision_AnswerDecision_send",
+            "decision_CloseDecision_send",
             "decision_GetDecision_ask",
             "decision_UndoDecision_send",
             "decision_WakeDecision_send",

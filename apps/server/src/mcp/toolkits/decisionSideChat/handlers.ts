@@ -53,6 +53,25 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
       return yield* inbox.sideChatAnswer({ ...input, ...scope }).pipe(Effect.mapError(refused));
     }),
   ),
+  decision_CloseDecision_send: McpToolAccess.actsAsCaller(({ messageId, contentDigest }) =>
+    Effect.gen(function* () {
+      const scope = yield* callingScope("decision_CloseDecision_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox.sideChatClose({ ...scope, messageId, contentDigest }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: toMcpFailure(error).code,
+              message:
+                (error.code === "closed"
+                  ? "The card is already answered or closed."
+                  : error.message) +
+                " Show the card now with decision_show. Do not claim you closed it.",
+            }),
+        ),
+      );
+    }),
+  ),
   decision_UndoDecision_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* callingScope("decision_UndoDecision_send");
