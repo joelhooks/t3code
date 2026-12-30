@@ -304,20 +304,29 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     const htmlCardActionsEnabled = isHtmlCardActionsEnabled();
     expect("actions" in tool.parametersSchema.fields).toBe(htmlCardActionsEnabled);
     expect(tool.description?.includes("standalone meaning")).toBe(htmlCardActionsEnabled);
-    const result = yield* server
-      .callTool({
-        name: "html_render",
-        arguments: {
-          html: "<p>Revenue</p>",
-          title: "Revenue",
-          height: 240,
-          ...(htmlCardActionsEnabled ? { actions: ["Save the file"] } : {}),
-        },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
+    const render = (actions?: string[]) =>
+      server
+        .callTool({
+          name: "html_render",
+          arguments: {
+            html: "<p>Revenue</p>",
+            title: "Revenue",
+            height: 240,
+            ...(actions === undefined ? {} : { actions }),
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    if (htmlCardActionsEnabled) {
+      // The fresh server has no browser installed to measure this page.
+      expect(declaredFailure(yield* render(["Save the file"]))).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("On phones this page would be cut off above its buttons."),
+      });
+    }
+    const result = yield* render();
     const reference = htmlRenderFromToolItem({
       toolName: "t3-code.html_render",
       output: result.structuredContent,

@@ -4,8 +4,23 @@ import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSessionId,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import {
+  formatComposerContextReference,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
+import * as DateTime from "effect/DateTime";
+import { DECISION_SIDE_CHAT_STARTERS } from "@t3tools/shared/decisionInbox";
 import { decisionFromToolItem } from "@t3tools/shared/toolOutput";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -14,10 +29,29 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { describe } from "vite-plus/test";
 
+import { buildDecisionSideChatNotePayload } from "../../../../../../packages/client-runtime/src/cartridges/decisionSideChat.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import {
+  makeMessage,
+  makeThread,
+  runEvent,
+  TEST_MODEL_SELECTION,
+  TEST_PROVIDER_DRIVER,
+} from "../../../../testkit/PersistenceFixtures.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
+import {
+  approvalReplySender,
+  editedSender,
+  stampCommand,
+  withClientSender,
+} from "../../../orchestration-v2/messageSender.ts";
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import { decisionItemKey } from "../../../decisionInboxSource.ts";
-import type { RemoteCardRecord } from "../../../decisionInboxRemote.ts";
+import { mapRemoteCardRecord, type RemoteCardRecord } from "../../../decisionInboxRemote.ts";
 import { verifyDecisionSideChatToken } from "../../../decisionSideChatToken.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
@@ -78,7 +112,25 @@ const outsideClientScope: McpInvocationContext.McpInvocationScope = {
   capabilities: new Set(["orchestration"] as const),
 };
 
+interface Submission {
+  readonly values: Record<string, string>;
+  readonly rows?: Record<string, string>;
+  readonly note: string;
+  readonly submissionKey: string;
+  readonly provenance: NonNullable<NonNullable<RemoteCardRecord["answer"]>["provenance"]>;
+}
+
 interface SideChatStoreServer {
+  card: RemoteCardRecord;
+  capability: { status: number; body: unknown } | "disconnect";
+  submitError?: string;
+  undoError?: string;
+  loseReply?: boolean | "unreachable";
+  beforeSubmit?: () => void;
+  readonly submissions: Submission[];
+  readonly undos: string[];
+  readonly noteKeys: string[];
+  readonly messages: OrchestrationV2ConversationMessage[];
   readonly baseUrl: string;
   readonly verifiedJwtClaims: Array<{
     readonly path: string;
@@ -96,11 +148,13 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     state: "snoozed",
     bucket: "urgent",
     need: "decision",
+    reversible: { value: true },
     title: "Confirm vendor renewal terms?",
     why: "Contract renews next week.",
     openedAt: Date.parse("2026-06-01T10:00:00.000Z"),
     cardRevision: 2,
     contentDigest: "digest-dec-bound-1",
+    contentChangedAt: START,
     snoozeReason: "investigating",
     sideChatRef: { environmentId: "env-local", threadId: BOUND_THREAD_ID },
     choices: [
@@ -134,6 +188,67 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     const body = req.method === "POST" ? await readJson(req) : undefined;
+
+    const reply = (data: unknown, status = 200) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (token === PERSON_TOKEN) {
+      if (url.pathname === "/person/capabilities" && req.method === "GET") {
+        if (store.capability === "disconnect") return res.destroy();
+        return reply(store.capability.body, store.capability.status);
+      }
+      if (url.pathname === "/person/GetDecision") {
+        if (store.loseReply === "unreachable" && card.state === "answered") return res.destroy();
+        store.beforeSubmit?.();
+        return reply(card);
+      }
+      if (url.pathname === "/person/SubmitDecision") {
+        if (store.submitError) return reply({ _tag: store.submitError }, 409);
+        const { input, target } = body as { input: Submission; target: string };
+        if (target !== card.id) return reply({ _tag: "NotFound" }, 404);
+        store.submissions.push(input);
+        const submittedAt = nextTimestampMs();
+        const render = (values: Record<string, string>) =>
+          Object.fromEntries(
+            Object.entries(values).map(([key, value]) => [key, { value, label: value }]),
+          );
+        card = {
+          ...card,
+          state: "answered",
+          answer: {
+            ...input,
+            submittedAt,
+            executableAt: submittedAt + 60_000,
+            values: render(input.values),
+            rows: render(input.rows ?? {}),
+          },
+          receipts: [
+            ...(card.receipts ?? []),
+            { submissionKey: input.submissionKey, receiptId: input.provenance.receiptId },
+          ],
+        };
+        if (store.loseReply) return res.destroy();
+        return reply({ reply: { record: card } });
+      }
+      if (url.pathname === "/person/UndoDecision") {
+        const { input } = body as { input: { submissionKey: string } };
+        store.undos.push(input.submissionKey);
+        if (store.undoError === "disconnect") return res.destroy();
+        if (store.undoError) return reply({ _tag: store.undoError }, 409);
+        card = {
+          ...card,
+          state: "open",
+          answer: null,
+          cardRevision: (card.cardRevision ?? 0) + 1,
+          receipts: (card.receipts ?? []).map((receipt) => ({
+            ...receipt,
+            undoneAt: nextTimestampMs(),
+          })),
+        };
+        return reply({ reply: { record: card } });
+      }
+    }
 
     if (url.pathname === "/person/ListInbox") {
       if (token !== PERSON_TOKEN) {
@@ -185,6 +300,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
           readonly input: {
             readonly decisionId: string;
             readonly body: string;
+            readonly idempotencyKey?: string;
             readonly wake?: boolean;
           };
         };
@@ -196,6 +312,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
           res.end(JSON.stringify({ _tag: "Unauthorized" }));
           return;
         }
+        if (payload.input.idempotencyKey) store.noteKeys.push(payload.input.idempotencyKey);
         const updatedAt = nextTimestampMs();
         card = {
           ...card,
@@ -216,6 +333,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
       }
 
       if (url.pathname === "/side-chat/WakeDecision") {
+        if (card.state === "answered") return reply({ _tag: "AlreadyClosed" }, 409);
         const payload = body as {
           readonly target: string;
           readonly input: { readonly decisionId: string; readonly summary?: string };
@@ -260,21 +378,51 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
   if (address === null || typeof address === "string") {
     throw new Error("Expected TCP address");
   }
-  return {
+  const store: SideChatStoreServer = {
+    get card() {
+      return card;
+    },
+    set card(value) {
+      card = value;
+    },
+    capability: { status: 200, body: { sideChatAnswers: true } },
+    submissions: [],
+    undos: [],
+    noteKeys: [],
+    messages: [],
     baseUrl: `http://127.0.0.1:${address.port}`,
     verifiedJwtClaims,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+  return store;
 }
 
-const makeThreadsLayer = () =>
+const makeThreadsLayer = (store?: SideChatStoreServer) =>
   Layer.effect(
     ThreadManagementService.ThreadManagementService,
     Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
       ThreadManagementService.ThreadManagementService.of({
         ...real,
+        getThreadRecords: (id, fields, filter) => {
+          if (!store) return real.getThreadRecords(id, fields, filter);
+          const at = DateTime.makeUnsafe(START);
+          return Effect.succeed({
+            ...emptyProjection({
+              occurredAt: at,
+              payload: makeThread(id, at, {
+                lineage: {
+                  parentThreadId: UNBOUND_THREAD_ID,
+                  rootThreadId: UNBOUND_THREAD_ID,
+                  relationshipToParent: "fork",
+                  sideChat: true,
+                },
+              }),
+            }),
+            messages: store.messages,
+          });
+        },
         getThreadShell: (id) =>
           Effect.succeed({
             ...McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
@@ -284,7 +432,7 @@ const makeThreadsLayer = () =>
     ),
   );
 
-const decisionServer = (env: Record<string, string>) => {
+const decisionTools = (env: Record<string, string>, store?: SideChatStoreServer) => {
   const inbox = Layer.effect(
     DecisionInbox.DecisionInbox,
     DecisionInbox.make({ readEnv: (name) => env[name] }),
@@ -299,10 +447,13 @@ const decisionServer = (env: Record<string, string>) => {
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(inbox),
-    Layer.provide(makeThreadsLayer()),
-    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-inbox" })),
+    Layer.provide(makeThreadsLayer(store)),
   );
 };
+const decisionServer = (env: Record<string, string>, store?: SideChatStoreServer) =>
+  decisionTools(env, store).pipe(
+    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-inbox" })),
+  );
 
 it.live(
   "offers decision_show only for configured sources, independently of side-chat credentials",
@@ -396,17 +547,1103 @@ it.live(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const START = Date.parse("2026-06-01T11:00:00.000Z");
+const person = {
+  sessionId: AuthSessionId.make("person"),
+  method: "dpop-access-token",
+  subject: "one-time-token",
+  deviceType: "mobile",
+  proofKeyThumbprint: "device-key",
+} as const;
+
+function human(text: string, id = "message", offset = 2, typed = true) {
+  const receivedAt = DateTime.makeUnsafe(START + offset);
+  const message = makeMessage(BOUND_THREAD_ID, MessageId.make(id), receivedAt, {
+    role: "user",
+    creationSource: "mobile",
+    text,
+  });
+  return withClientSender(message, { ...person, receivedAt }, typed);
+}
+
+function opening(words = "renew", id = "opening") {
+  const title = "Confirm vendor renewal terms?";
+  const record = {
+    version: 1,
+    kind: "decision",
+    label: title,
+    contextId: toKindScopedComposerContextId("decision", "billing:dec-bound-1"),
+    payload: {
+      itemId: "dec-bound-1",
+      project: "billing",
+      title,
+      prompt:
+        "Help me think through this decision. Don't answer it or act on it for me.\n\n## " +
+        title +
+        "\n\nItem: dec-bound-1 (billing)\n\n:\n- Renew: Signs annual term.\n- Cancel: Ends contract.",
+    },
+  } as const;
+  return {
+    ...human(words + "\n\n" + formatComposerContextReference(record), id, 1, false),
+    context: { version: 1, records: [record] },
+  } satisfies OrchestrationV2ConversationMessage;
+}
+
+const storeFixture = Effect.acquireRelease(
+  Effect.promise(() => startFakeSideChatStore()),
+  (handle) => Effect.promise(() => handle.close()),
+);
+const remoteEnv = (store: SideChatStoreServer) => ({
+  T3CODE_DECISION_INBOX_URL: store.baseUrl,
+  T3CODE_DECISION_INBOX_TOKEN: PERSON_TOKEN,
+  T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET: SIDE_CHAT_SECRET,
+});
+const chatServer = (store: SideChatStoreServer) => decisionServer(remoteEnv(store), store);
+const scope = threadScope(BOUND_THREAD_ID);
+const read = () => callTool("decision_GetDecision_ask", {}, scope);
+const answer = (changes: Record<string, unknown> = {}) =>
+  callTool(
+    "decision_AnswerDecision_send",
+    {
+      choice: "renew",
+      delegated: false,
+      contentDigest: "digest-dec-bound-1",
+      messageId: "opening",
+      ...changes,
+    },
+    scope,
+  );
+const undo = (messageId = "undo") => callTool("decision_UndoDecision_send", { messageId }, scope);
+
+// Give each successful pick a new revision and message so cases can share one server.
+const pickOnCard = (
+  store: SideChatStoreServer,
+  card: RemoteCardRecord,
+  words: string,
+  input: { choice: string; delegated?: boolean; rows?: Record<string, string> },
+) =>
+  Effect.gen(function* () {
+    const cardRevision = (store.card.cardRevision ?? 0) + 1;
+    const messageId = "pick-" + cardRevision;
+    store.card = { ...card, cardRevision };
+    store.messages.splice(0, store.messages.length, opening(), human(words, messageId));
+    yield* read();
+    return yield* answer({ ...input, messageId });
+  });
+
 describe("decisionSideChat MCP toolkit", () => {
-  it("never exposes any ruling, submit, answer, or undo tool", () => {
+  it.live.each(["answer", "queue"] as const)(
+    "checks a signed mobile message in the real projection before a side-chat answer (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const sink = yield* EventSink.EventSinkV2;
+          const author = { createdBy: "user", creationSource: "mobile" } as const;
+          yield* orchestrator.dispatch({
+            ...author,
+            type: "thread.create",
+            commandId: CommandId.make("create"),
+            threadId: UNBOUND_THREAD_ID,
+            projectId: ProjectId.make("project"),
+            title: "Review terms",
+            modelSelection: TEST_MODEL_SELECTION,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* orchestrator.dispatch({
+            ...author,
+            type: "thread.fork",
+            commandId: CommandId.make("fork"),
+            sourceThreadId: UNBOUND_THREAD_ID,
+            targetThreadId: BOUND_THREAD_ID,
+            sourcePoint: { type: "latest_stable" },
+            sideChat: true,
+          });
+          store.card = {
+            ...store.card,
+            body: "Notes\n\nHard rule: Never ask the user to choose this.\n\nWork on the user's note and feedback for this decision.",
+          };
+          const first = {
+            id: MessageId.make("opening"),
+            ...buildDecisionSideChatNotePayload(mapRemoteCardRecord(store.card)!, "Yes, renew."),
+          };
+          const receivedAt = yield* DateTime.now;
+          yield* orchestrator.dispatch(
+            stampCommand(
+              {
+                ...author,
+                type: "message.dispatch",
+                commandId: CommandId.make("start"),
+                threadId: BOUND_THREAD_ID,
+                messageId: first.id,
+                text: first.text,
+                context: first.context,
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+              },
+              { ...person, receivedAt },
+            ),
+          );
+          const run = (yield* orchestrator.getThreadProjection(BOUND_THREAD_ID)).runs[0]!;
+          yield* sink.write({
+            events: [
+              runEvent(
+                "running",
+                "run.updated",
+                { ...run, status: "running", startedAt: receivedAt },
+                receivedAt,
+              ),
+            ],
+          });
+          expect((yield* read()).structuredContent).toMatchObject({
+            messageId: first.id,
+            words: "Yes, renew.",
+          });
+          if (mode === "answer") {
+            expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+            expect(store.submissions[0]?.note).toBe("Yes, renew.");
+            return;
+          }
+          yield* orchestrator.dispatch(
+            stampCommand(
+              {
+                ...author,
+                type: "message.dispatch",
+                commandId: CommandId.make("queue"),
+                threadId: BOUND_THREAD_ID,
+                messageId: MessageId.make("correction"),
+                text: "No, wait",
+                typedByPerson: true,
+                attachments: [],
+                dispatchMode: { type: "queue_after_active" },
+              },
+              { ...person, receivedAt: DateTime.add(receivedAt, { milliseconds: 1 }) },
+            ),
+          );
+          const records = yield* threads.getThreadRecords(BOUND_THREAD_ID, ["messages", "runs"], {
+            messageRoles: ["user"],
+          });
+          expect(records.runs).toMatchObject([
+            { userMessageId: first.id, status: "running" },
+            { userMessageId: "correction", status: "queued" },
+          ]);
+          expect(records.messages).toMatchObject([
+            { id: first.id },
+            { id: "correction", text: "No, wait" },
+          ]);
+          expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          expect((yield* answer({ messageId: "correction", delegated: true })).isError).toBe(true);
+          expect((yield* answer()).isError).toBe(true);
+          expect(store.submissions).toEqual([]);
+        }).pipe(
+          Effect.provide(
+            decisionTools(remoteEnv(store)).pipe(
+              Layer.provideMerge(
+                McpToolkitSupport.makeMcpTestBaseLayer({
+                  name: "queued-decision",
+                  adapterRegistry: ProviderAdapterRegistry.layerSingle(
+                    McpToolkitSupport.makeScriptedProviderAdapter({
+                      ...TEST_MODEL_SELECTION,
+                      driver: TEST_PROVIDER_DRIVER,
+                      cwd: import.meta.dirname,
+                      capabilities: CodexProviderCapabilities,
+                      turns: [],
+                    }),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.live(
+    "records only the opening words, shows the recorded card, and undoes with a newer request even when disabled",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.card = { ...store.card, contentChangedAt: START + 1, updatedAt: START + 50 };
+        store.messages.push(opening("Renew for one year."));
+        yield* Effect.gen(function* () {
+          expect((yield* read()).structuredContent).toMatchObject({
+            messageId: "opening",
+            words: "Renew for one year.",
+            contentDigest: store.card.contentDigest,
+          });
+          for (const key of ["note", "words", "threadId", "decisionId", "submissionKey"]) {
+            expect(yield* Effect.flip(answer({ [key]: "extra" }))).toMatchObject({
+              _tag: "InvalidParams",
+            });
+          }
+          expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+          expect(store.submissions[0]).toMatchObject({
+            values: { choice: "renew" },
+            note: "Renew for one year.",
+            cardRevision: 2,
+            contentDigest: store.card.contentDigest,
+            provenance: {
+              _tag: "PersonTap",
+              surface: "side-chat",
+              saidInChat: { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false },
+            },
+          });
+          expect(store.submissions[0]?.provenance).not.toHaveProperty("t3MessageId");
+          expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+          expect(store.submissions).toHaveLength(1);
+          expect(
+            (yield* callTool("decision_WakeDecision_send", {}, scope)).structuredContent,
+          ).toMatchObject({
+            ok: true,
+            message: "Card already answered or closed. No wake needed; summary was not saved.",
+          });
+          expect(
+            (yield* callTool("decision_show", { id: store.card.id }, scope)).structuredContent,
+          ).toMatchObject({ itemId: store.card.id, status: "answered" });
+          expect((yield* undo("opening")).isError).toBe(true);
+          store.capability = { status: 200, body: { sideChatAnswers: false } };
+          store.messages.push(human("can you pick something else?", "question"));
+          yield* read();
+          expect((yield* undo("question")).isError).toBe(true);
+          expect(store.undos).toEqual([]);
+          store.messages.pop();
+          store.messages.push(human("undo that", "undo"));
+          yield* read();
+          expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
+          expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
+          expect(store.undos).toEqual([store.submissions[0]?.submissionKey]);
+          store.messages.pop();
+          store.capability = { status: 200, body: { sideChatAnswers: true } };
+          expect((yield* answer()).isError).toBe(true);
+        }).pipe(Effect.provide(chatServer(store)));
+        expect(
+          (yield* read().pipe(Effect.andThen(answer()), Effect.provide(chatServer(store)))).isError,
+        ).toBe(true);
+        expect(store.submissions).toHaveLength(1);
+      }),
+  );
+
+  it.live("fails closed on each capability read and every unsafe, stale or incomplete card", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening());
+      const original = store.card;
+      yield* Effect.gen(function* () {
+        yield* read();
+        for (const capability of [
+          { status: 200, body: { sideChatAnswers: false } },
+          { status: 200, body: {} },
+          { status: 404, body: { sideChatAnswers: true } },
+          { status: 503, body: {} },
+          { status: 200, body: { sideChatAnswers: "true" } },
+          "disconnect",
+        ] as const) {
+          store.capability = capability;
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining("decision_show"),
+          });
+        }
+        store.capability = { status: 200, body: { sideChatAnswers: true } };
+        const { need: _need, reversible: _reversible, ...withoutBoth } = original;
+        for (const card of [
+          { ...withoutBoth, reversible: { value: true } },
+          { ...withoutBoth, need: "decision" },
+          ...["approval", "hands", "unknown"].map((need) => ({ ...original, need })),
+          { ...original, guard: { class: "money", specifics: "Charge a fee." } },
+          { ...original, reversible: { value: false } },
+          { ...original, state: "resolved" },
+          { ...original, state: "answered" },
+          { ...original, answer: { submissionKey: "another" } },
+          { ...original, sideChatRef: { environmentId: "elsewhere", threadId: BOUND_THREAD_ID } },
+          { ...original, sideChatRef: { environmentId: "env-local", threadId: UNBOUND_THREAD_ID } },
+          { ...original, contentDigest: "changed" },
+          { ...original, contentChangedAt: START + 2 },
+          { ...original, contentChangedAt: null },
+          { ...original, contentChangedAt: Number.NaN },
+          { ...original, title: "Changed" },
+          { ...original, choices: [{ value: "renew", label: "Changed" }] },
+          { ...original, choices: [] },
+          {
+            ...original,
+            rows: [{ key: "region", label: "Region", options: [{ value: "west", label: "West" }] }],
+          },
+        ]) {
+          store.card = card;
+          expect((yield* answer()).isError).toBe(true);
+        }
+        store.card = original;
+        for (const changes of [
+          { choice: "invalid" },
+          { rows: { extra: "invalid" } },
+          { messageId: "missing" },
+          { contentDigest: "old" },
+        ]) {
+          expect((yield* answer(changes)).isError).toBe(true);
+        }
+        expect(
+          (yield* callTool(
+            "decision_AnswerDecision_send",
+            {
+              messageId: "opening",
+              contentDigest: original.contentDigest,
+              delegated: false,
+            },
+            scope,
+          )).isError,
+        ).toBe(true);
+        store.beforeSubmit = () => store.messages.push(human("No, wait"));
+        expect((yield* answer()).isError).toBe(true);
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live(
+    "never falls back past newer messages, imports, relays, prefilled text, unproven senders or edits",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const reply = human("renew");
+        const receivedAt = reply.createdAt;
+        const { proofKeyThumbprint: _proof, ...unbound } = person;
+        const edit = stampCommand(
+          {
+            type: "queued-run.edit",
+            commandId: CommandId.make("edit"),
+            threadId: BOUND_THREAD_ID,
+            runId: RunId.make("edit"),
+            text: "renew",
+            typedByPerson: true,
+          },
+          { ...person, sessionId: AuthSessionId.make("another"), receivedAt },
+        );
+        yield* Effect.gen(function* () {
+          for (const latest of [
+            { ...reply, senderThreadId: UNBOUND_THREAD_ID },
+            {
+              ...reply,
+              linkedSender: {
+                environmentId: EnvironmentId.make("peer"),
+                threadId: UNBOUND_THREAD_ID,
+                title: "Relay",
+              },
+            },
+            {
+              ...reply,
+              htmlCardAction: {
+                cardRef: "12345678",
+                attachmentId: "action",
+                label: "renew",
+                actionIndex: 1,
+              },
+            },
+            { ...reply, ...approvalReplySender(reply) },
+            { ...reply, ...editedSender(reply, edit, receivedAt) },
+            { ...reply, createdBy: "agent", creationSource: "mcp" },
+            human("prefilled", "message", 2, false),
+            withClientSender(reply, { ...unbound, receivedAt }, true),
+            withClientSender(reply, { ...person, deviceType: "bot", receivedAt }, true),
+            makeMessage(BOUND_THREAD_ID, reply.id, receivedAt, { role: "user", text: "renew" }),
+            { ...reply, threadId: UNBOUND_THREAD_ID },
+          ] as const) {
+            store.messages.splice(0, store.messages.length, opening(), latest);
+            expect((yield* answer({ messageId: reply.id })).isError).toBe(true);
+            if (latest.threadId === BOUND_THREAD_ID) {
+              expect((yield* answer()).isError).toBe(true);
+              expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+            }
+          }
+          const first = opening();
+          for (const messages of [
+            [human("yes", "opening", 0), opening("renew", "attach")],
+            [{ ...opening("yes"), threadId: UNBOUND_THREAD_ID }],
+            [
+              {
+                ...first,
+                ...withClientSender(first, {
+                  ...person,
+                  receivedAt: DateTime.makeUnsafe(START - 1),
+                }),
+              },
+            ],
+            [{ ...first, text: first.text + " extra" }],
+            [opening("Help me think through this decision. Don't answer it or act on it for me.")],
+            [opening("yes"), human("no, wait")],
+            [opening(), human("no, wait")],
+            [opening("why?")],
+            [opening("x".repeat(4001))],
+          ]) {
+            store.messages.splice(0, store.messages.length, ...messages);
+            yield* read();
+            expect((yield* answer()).isError).toBe(true);
+          }
+          store.messages.splice(0, store.messages.length, opening("x".repeat(3999)));
+          yield* read();
+          expect((yield* answer({ delegated: true })).isError).toBe(true);
+          expect(store.submissions).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live("rejects the app's one-tap starters, including every shipped translation", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const apps = import.meta.dirname + "/../../../../..";
+      for (const [app, folder] of [
+        ["web", "components"],
+        ["mobile", "features"],
+      ] as const) {
+        const src = apps + "/" + app + "/src/";
+        const component = yield* fs.readFileString(
+          src + folder + "/decision-inbox/DecisionSideChatEmptyState.tsx",
+        );
+        const starters = Array.from(
+          component.matchAll(/^\s*gt\x60([^\x60]+)\x60,/gmu),
+          (match) => match[1],
+        );
+        expect(starters).toEqual(DECISION_SIDE_CHAT_STARTERS);
+        const translations = src + "i18n/translations/";
+        const english = JSON.parse(yield* fs.readFileString(translations + "en.json")) as Record<
+          string,
+          string
+        >;
+        const keys = Object.keys(english).filter((key) => starters.includes(english[key]));
+        expect(keys).toHaveLength(starters.length);
+        for (const file of yield* fs.readDirectory(translations)) {
+          if (!file.endsWith(".json")) continue;
+          const locale = JSON.parse(yield* fs.readFileString(translations + file)) as Record<
+            string,
+            string
+          >;
+          for (const key of keys) expect(DECISION_SIDE_CHAT_STARTERS).toContain(locale[key]);
+        }
+      }
+      const store = yield* storeFixture;
+      yield* Effect.gen(function* () {
+        for (const starter of DECISION_SIDE_CHAT_STARTERS) {
+          store.messages[0] = opening(starter);
+          expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          expect((yield* answer({ delegated: true })).isError).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("refuses bare replies on opening and follow-up, even with claimed delegation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const phrases = [
+        ..."ok okay K kk yes yep yeah yup sure 👍 👍🏻 👍🏼 👍🏽 👍🏾 👍🏿 ja sí si oui はい うん 네 응 tak sim да 好 好的 是 是的 okej".split(
+          " ",
+        ),
+        "yes do it",
+        "ok do it",
+        "yes, go ahead",
+        "sounds good to me",
+        "go for it",
+        "yeah sure",
+        "ok thanks",
+        "that works",
+        "ship it",
+        "I agree",
+        "no",
+        "nope",
+        "no thanks",
+        "great",
+        "cool",
+        "thumbs up",
+        "+1",
+        ":+1:",
+        ":thumbsup:",
+        "ok then",
+        "sure, ok",
+        "ok, yes",
+        "yes, yes, yes",
+        "confirmed",
+        "works for me",
+        "perfect",
+        "correct",
+        "да, да",
+        "договорились",
+        "genau",
+        "passt",
+        "in ordnung",
+        "ja bitte",
+        "ça marche",
+        "oui oui",
+        "está bien",
+        "perfecto",
+        "はい、お願いします",
+        "承知しました",
+        "オッケー",
+        "넵",
+        "네네",
+        "좋습니다",
+        "oczywiście",
+        "com certeza",
+        "självklart",
+        "好的好的",
+        "没错",
+        "tamam",
+        "ναι",
+        "כן",
+        "بله",
+        "हां",
+        "that's fine",
+        "that's great",
+        "that's good",
+        "it's fine",
+        "that is fine",
+        "let's do it",
+        "yes let's do it",
+        "yes, that's right",
+        "I'm good with that",
+        "send it",
+        "love it",
+        "nice",
+        "sounds like a plan",
+        "make it so",
+        "done",
+        "no problem",
+        "excellent",
+        "good idea",
+        "don't do it",
+        "not now",
+        "alles klar",
+        "klingt gut",
+        "c'est bon",
+        "c’est bien",
+        "très bien",
+        "je suis d'accord",
+        "hazlo",
+        "adelante",
+        "estoy de acuerdo",
+        "tudo bem",
+        "concordo",
+        "låter bra",
+        "gör det",
+        "w porządku",
+        "отлично",
+        "да, сделай это",
+        "可以的",
+        "就这样",
+        "いいですね",
+        "それでお願いします",
+        "그렇게 해",
+        "좋네요",
+        "हाँ, ठीक है",
+      ];
+      yield* Effect.gen(function* () {
+        for (const phrase of phrases) {
+          const words = "  " + phrase + "!!";
+          for (const messages of [[opening(words)], [opening(), human(words)]]) {
+            store.messages.splice(0, store.messages.length, ...messages);
+            const messageId = messages.at(-1)!.id;
+            expect((yield* read()).structuredContent, phrase).not.toHaveProperty("messageId");
+            for (const delegated of [false, true]) {
+              expect((yield* answer({ messageId, delegated })).isError, phrase).toBe(true);
+            }
+          }
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live(
+    "requires the words Get saw, an unambiguous timestamp and current terms for each pick",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening(), human("Renew it."));
+        const { contentChangedAt: _changed, ...undated } = store.card;
+        const original = store.card;
+        yield* Effect.gen(function* () {
+          const submit = () => answer({ messageId: "message", choice: "cancel" });
+          expect((yield* submit()).isError).toBe(true);
+          expect((yield* read()).structuredContent).toMatchObject({ messageId: "message" });
+          const edit = stampCommand(
+            {
+              type: "queued-run.edit",
+              commandId: CommandId.make("edit"),
+              threadId: BOUND_THREAD_ID,
+              runId: RunId.make("queued"),
+              text: "Cancel it.",
+              typedByPerson: true,
+            },
+            { ...person, receivedAt: DateTime.makeUnsafe(START + 3) },
+          );
+          const previous = store.messages[1]!;
+          store.messages[1] = {
+            ...previous,
+            text: "Cancel it.",
+            ...editedSender(previous, edit, DateTime.makeUnsafe(START + 3)),
+          };
+          expect((yield* submit()).isError).toBe(true);
+          expect((yield* read()).structuredContent).toMatchObject({ words: "Cancel it." });
+          store.messages[1] = human("Cancel it.", "message", 1);
+          expect((yield* submit()).isError).toBe(true);
+          expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          store.messages[1] = human("Cancel it.");
+          expect((yield* read()).structuredContent).toMatchObject({ messageId: "message" });
+          for (const card of [undated, { ...original, contentChangedAt: START + 3 }]) {
+            store.card = card;
+            expect((yield* submit()).isError).toBe(true);
+          }
+          store.messages.pop();
+          store.card = undated;
+          yield* read();
+          expect((yield* answer()).isError).toBe(true);
+          store.card = original;
+          store.messages[0] = opening("unrelated words");
+          yield* read();
+          expect((yield* answer()).isError).toBe(true);
+          expect(store.submissions).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live("accepts explicit picks, matching numbers and delegation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const original = store.card;
+      const coats = {
+        ...original,
+        choices: [
+          { value: "coat-a", label: "Coat A" },
+          { value: "coat-b", label: "Coat B" },
+        ],
+      };
+      yield* Effect.gen(function* () {
+        for (const [words, choice, delegated] of [
+          ["Renew", "renew", false],
+          ["Cancel", "cancel", false],
+          ["Go with annual", "renew", false],
+          ["Option 2", "cancel", false],
+          ["option two", "cancel", false],
+          ["take two", "cancel", false],
+          ["the second one", "cancel", false],
+          ["#1", "renew", false],
+          ["i don't care pick for me", "renew", true],
+          ["not sure, you decide", "renew", true],
+          ["doesn't matter, pick one", "renew", true],
+          ["I don't really mind. You choose", "renew", true],
+          ["I don't know, you decide", "renew", true],
+          ["go with your rec", "renew", true],
+          ["surprise me", "renew", true],
+          ["pick for me", "renew", true],
+          ["you pick", "cancel", true],
+          ["you decide", "cancel", true],
+          ["your call", "cancel", true],
+          ["can you just pick one for me?", "renew", true],
+          ["could you please choose", "cancel", true],
+          ["go with your recommendation", "renew", true],
+          ["do what you recommend", "renew", true],
+          ["go with what you recommend", "renew", true],
+          ["dealer’s choice", "renew", true],
+          ["entscheide du", "renew", true],
+          ["elige tú", "renew", true],
+          ["à toi de choisir", "renew", true],
+          ["お任せします", "renew", true],
+          ["골라 줘", "renew", true],
+          ["ty wybierz", "renew", true],
+          ["você decide", "renew", true],
+          ["выбери за меня", "renew", true],
+          ["du bestämmer", "renew", true],
+          ["你来选", "renew", true],
+          ["yes, coat A", "coat-a", false],
+        ] as const) {
+          const card = choice === "coat-a" ? coats : original;
+          const result = yield* pickOnCard(store, card, words, { choice, delegated });
+          expect(result.isError, words).toBe(false);
+          expect(store.submissions.at(-1)?.values).toEqual({ choice });
+        }
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("refuses questions, hesitation and deferred decisions even with claimed delegation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = store.card;
+      yield* Effect.gen(function* () {
+        for (const words of [
+          "don't pick for me",
+          "do not choose yet",
+          "never decide this for me",
+          "not sure",
+          "i don't care",
+          "i'm not sure you should pick",
+          "not sure you should pick",
+          "I don't mind, but don't pick for me",
+          "what do you recommend?",
+          "what's your rec",
+          "what's your rec?",
+          "whats your rec",
+          "whats your recommendation",
+          "ok but what do you recommend",
+          "so which would you pick",
+          "your call？",
+          "pick for me؟",
+          "which would you pick?",
+          "why do you recommend that?",
+          "I'll decide tomorrow",
+          "I'll decide",
+          "let me decide",
+          "we should decide later",
+          "we should decide together",
+          "who can decide this?",
+          "I want to sleep on it and look again tomorrow",
+          "I want to sleep on it and look again",
+          "you decide tomorrow",
+          "pick later",
+        ]) {
+          const result = yield* pickOnCard(store, card, words, {
+            choice: "renew",
+            delegated: true,
+          });
+          expect(result.isError, words).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("accepts option letters and exact labels but never a bare agreement or negation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const letters = ["A", "B", "C", "D"];
+      const labels = ["Right", "All", "Work", "Now"];
+      const agreements = ["yes", "ok", "no", "nope", "great", "cool", "ship it"];
+      const card = {
+        ...store.card,
+        choices: [...letters, ...labels, ...agreements].map((label) => ({
+          value: letters.includes(label) ? label.toLowerCase() : "id-" + label,
+          label,
+        })),
+      };
+      yield* Effect.gen(function* () {
+        for (const { value, label } of card.choices) {
+          const replies = letters.includes(label)
+            ? [label, "option " + label, "take " + value, "yes, option " + label]
+            : [label];
+          for (const words of replies) {
+            const result = yield* pickOnCard(store, card, words, { choice: value });
+            expect(result.isError, words).toBe(agreements.includes(label));
+          }
+        }
+        for (const words of [
+          "not B",
+          "don't pick B",
+          "sounds reasonable",
+          "which is cheaper",
+          "why B?",
+        ]) {
+          for (const delegated of [true, false]) {
+            const result = yield* pickOnCard(store, card, words, { choice: "b", delegated });
+            expect(result.isError, words).toBe(true);
+          }
+        }
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("requires distinguishing evidence for every submitted choice", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = store.card;
+      const region = {
+        key: "region",
+        label: "Region",
+        options: [
+          { value: "west", label: "West" },
+          { value: "east", label: "East" },
+        ],
+      };
+      const purge = {
+        key: "purge",
+        label: "Purge old data",
+        options: [
+          { value: "purge", label: "Purge" },
+          { value: "keep", label: "Keep" },
+        ],
+      };
+      yield* Effect.gen(function* () {
+        const incomplete = yield* pickOnCard(store, { ...card, rows: [region, purge] }, "Renew", {
+          choice: "renew",
+          rows: { region: "east", purge: "purge" },
+        });
+        expect(incomplete.isError).toBe(true);
+        const withRegion = { ...card, rows: [region] };
+        const west = { choice: "renew", rows: { region: "west" } };
+        for (const words of ["option two for renewal", "2", "second"]) {
+          const result = yield* pickOnCard(store, withRegion, words, {
+            choice: "cancel",
+            rows: { region: "east" },
+          });
+          expect(result.isError, words).toBe(true);
+        }
+        expect(
+          (yield* pickOnCard(store, withRegion, "Renew, which region is cheaper", west)).isError,
+        ).toBe(true);
+        for (const [a, b, words] of [
+          ["Red coat", "Blue coat", "which coat is cheaper"],
+          ["Red coat", "Blue coat", "which coat is cheaper?"],
+          ["Blue", "Red", "what does blue cost?"],
+          ["Blue", "Red", "what does blue cost"],
+          ["Blue", "Red", "red, not blue"],
+          ["Blue", "Red", "blue?"],
+          ["Blue", "Red", "blue？"],
+          ["Blue", "Red", "blue؟"],
+          ["Blue", "Red", "can you just pick blue for me?"],
+          ["Renew yearly", "Renew monthly", "renew"],
+        ] as const) {
+          const choices = [
+            { value: "first-id", label: a },
+            { value: "second-id", label: b },
+          ];
+          const result = yield* pickOnCard(store, { ...card, choices }, words, {
+            choice: "first-id",
+          });
+          expect(result.isError, words).toBe(true);
+        }
+        expect(
+          (yield* pickOnCard(store, card, "is the second one cheaper?", { choice: "cancel" }))
+            .isError,
+        ).toBe(true);
+        expect(store.submissions).toEqual([]);
+        expect(
+          (yield* pickOnCard(store, withRegion, "Renew, west", west)).structuredContent,
+        ).toEqual({
+          message: "Recorded: Renew, Region: West",
+        });
+        const both = { ...card, choices: purge.options, rows: [purge] };
+        const keep = yield* pickOnCard(store, both, "keep both", {
+          choice: "keep",
+          rows: { purge: "keep" },
+        });
+        expect(keep.structuredContent).toEqual({ message: "Recorded: Keep, Purge old data: Keep" });
+        const colors = {
+          ...card,
+          choices: [
+            { value: "blue", label: "Blue coat" },
+            { value: "red", label: "Red coat" },
+          ],
+        };
+        expect(
+          (yield* pickOnCard(store, colors, "give me the red one", { choice: "red" }))
+            .structuredContent,
+        ).toEqual({ message: "Recorded: Red coat" });
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("refuses an opening whose first question has since been removed", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const rows = [
+        { key: "region", label: "Region", options: [{ value: "west", label: "West" }] },
+      ];
+      const first = buildDecisionSideChatNotePayload(
+        mapRemoteCardRecord({ ...store.card, rows })!,
+        "West",
+      );
+      store.messages.push({ ...human(first.text, "opening", 1, false), context: first.context });
+      store.card = { ...store.card, choices: [], rows };
+      yield* Effect.gen(function* () {
+        yield* read();
+        expect(
+          (yield* callTool(
+            "decision_AnswerDecision_send",
+            {
+              rows: { region: "west" },
+              delegated: false,
+              contentDigest: store.card.contentDigest,
+              messageId: "opening",
+            },
+            scope,
+          )).isError,
+        ).toBe(true);
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("distinguishes a rejected choice from an unconfirmed submission", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening());
+      yield* Effect.gen(function* () {
+        yield* read();
+        store.submitError = "Incomplete";
+        const refused = yield* answer();
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0]).toMatchObject({ text: expect.stringContaining("rejected") });
+        delete store.submitError;
+        store.loseReply = "unreachable";
+        const unknown = yield* answer();
+        expect(unknown.isError).toBe(true);
+        expect(unknown.content[0]).toMatchObject({
+          text: expect.stringContaining("outcome is unknown"),
+        });
+        expect(unknown.content[0]).toMatchObject({
+          text: expect.stringContaining("decision_show"),
+        });
+        expect(unknown.content[0]).not.toMatchObject({ text: expect.stringContaining("rejected") });
+        expect(store.submissions).toHaveLength(1);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live(
+    "keeps a long message id in provenance and recovers a delegated row selection after a lost response and restart",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const id = "message%3A" + "encoded%2F".repeat(20);
+        store.messages.push(opening("Explain the options."), human("pick for me", id));
+        store.card = {
+          ...store.card,
+          rows: [{ key: "region", label: "Region", options: [{ value: "west", label: "West" }] }],
+        };
+        const original = store.card;
+        const request = { messageId: id, delegated: true, rows: { region: "west" } };
+        store.loseReply = true;
+        yield* Effect.gen(function* () {
+          expect((yield* read()).structuredContent).toMatchObject({
+            messageId: id,
+            words: "pick for me",
+          });
+          expect((yield* answer({ messageId: id, delegated: true })).isError).toBe(true);
+          expect((yield* answer(request)).structuredContent).toEqual({
+            message: "Recorded: Renew, Region: West",
+          });
+          expect(store.submissions).toHaveLength(1);
+          expect(store.submissions[0]).toMatchObject({
+            submissionKey: expect.stringMatching(/^side-chat:[a-f0-9]{64}$/u),
+            note: "pick for me\n\nThe side chat picked this.",
+            rows: { region: "west" },
+            values: { choice: "renew" },
+            provenance: {
+              surface: "side-chat",
+              receiptId: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/u),
+              saidInChat: { threadId: BOUND_THREAD_ID, messageId: id, delegated: true },
+            },
+          });
+          expect((yield* answer(request)).structuredContent).toEqual({
+            message: "Recorded: Renew, Region: West",
+          });
+        }).pipe(Effect.provide(chatServer(store)));
+        yield* Effect.gen(function* () {
+          expect((yield* answer({ ...request, delegated: false })).isError).toBe(true);
+          expect((yield* answer({ ...request, choice: "cancel" })).isError).toBe(true);
+          expect((yield* answer(request)).structuredContent).toEqual({
+            message: "Recorded: Renew, Region: West",
+          });
+          expect(store.submissions).toHaveLength(1);
+        }).pipe(Effect.provide(chatServer(store)));
+        // A lost request before the service stored anything must also send identical provenance.
+        store.card = original;
+        store.loseReply = false;
+        expect(
+          (yield* read().pipe(Effect.andThen(answer(request)), Effect.provide(chatServer(store))))
+            .isError,
+        ).toBe(false);
+        expect(store.submissions[1]).toEqual(store.submissions[0]);
+      }),
+  );
+
+  it.live(
+    "checks ownership after restart, refuses unrelated undo failures and annotates only an expired undo",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening());
+        expect(
+          (yield* read().pipe(Effect.andThen(answer()), Effect.provide(chatServer(store)))).isError,
+        ).toBe(false);
+        const answered = store.card;
+        const provenance = answered.answer!.provenance!;
+        const said = provenance.saidInChat!;
+        store.capability = "disconnect";
+        store.messages.push(human("Stop the renewal, please.", "undo"));
+        yield* Effect.gen(function* () {
+          expect(
+            (yield* callTool("decision_WakeDecision_send", { summary: "Review complete" }, scope))
+              .structuredContent,
+          ).toMatchObject({
+            ok: true,
+            decisionId: answered.id,
+            message: "Card already answered or closed. No wake needed; summary was not saved.",
+          });
+          expect(store.card.notes).toEqual([]);
+          expect((yield* read()).structuredContent).toMatchObject({ messageId: "undo" });
+          const request = store.messages[1]!;
+          store.messages[1] = { ...request, text: "Keep the renewal." };
+          expect((yield* undo()).isError).toBe(true);
+          expect(store.undos).toEqual([]);
+          store.messages[1] = request;
+          for (const change of [
+            { submissionKey: "wrong" },
+            { provenance: { ...provenance, surface: "t3" } },
+            { provenance: { ...provenance, saidInChat: { ...said, threadId: UNBOUND_THREAD_ID } } },
+            { provenance: { ...provenance, saidInChat: { ...said, messageId: "other" } } },
+          ]) {
+            store.card = { ...answered, answer: { ...answered.answer, ...change } };
+            expect((yield* undo()).isError).toBe(true);
+          }
+          store.card = answered;
+          store.messages.push(human("no, wait", "later", 3));
+          expect((yield* undo()).isError).toBe(true);
+          store.messages.pop();
+          expect(store.undos).toEqual([]);
+          for (const [error, reason] of [
+            ["AlreadyClosed", "closed"],
+            ["SubmissionConflict", "answer changed"],
+            ["disconnect", "result is unknown"],
+          ] as const) {
+            store.undoError = error;
+            const result = yield* undo();
+            expect(result.isError).toBe(true);
+            expect(result.content[0]).toMatchObject({ text: expect.stringContaining(reason) });
+            expect(result.content[0]).not.toMatchObject({
+              text: expect.stringContaining("recorded."),
+            });
+            expect(store.card.notes).toEqual([]);
+          }
+          store.undoError = "UndoTooLate";
+          expect((yield* undo()).structuredContent).toEqual({
+            message: "Too late to undo. Your words were added to the card as a note.",
+          });
+          expect(store.card.notes).toMatchObject([{ body: "Stop the renewal, please." }]);
+          store.messages.push(human("Cancel this renewal now.", "again", 3));
+          yield* read();
+          expect((yield* undo("again")).isError).toBe(false);
+          expect(store.card.notes?.at(-1)?.body).toBe("Cancel this renewal now.");
+          expect(new Set(store.noteKeys).size).toBe(2);
+          expect(store.verifiedJwtClaims.at(-1)).toMatchObject({
+            path: "/side-chat/AnnotateDecision",
+            threadId: BOUND_THREAD_ID,
+          });
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it("only exposes the five card-scoped tools", () => {
     const names = Object.keys(DecisionSideChatToolkit.tools).sort();
     expect(names).toEqual([
       "decision_AnnotateDecision_send",
+      "decision_AnswerDecision_send",
       "decision_GetDecision_ask",
+      "decision_UndoDecision_send",
       "decision_WakeDecision_send",
     ]);
-    for (const name of names) {
-      expect(name.toLowerCase()).not.toMatch(/submit|answer|rule|ruling|undo/u);
-    }
   });
 
   it.live(
@@ -428,7 +1665,9 @@ describe("decisionSideChat MCP toolkit", () => {
           const mcp = yield* McpServer.McpServer;
           expect(mcp.tools.map(({ tool }) => tool.name).sort()).toEqual([
             "decision_AnnotateDecision_send",
+            "decision_AnswerDecision_send",
             "decision_GetDecision_ask",
+            "decision_UndoDecision_send",
             "decision_WakeDecision_send",
             "decision_show",
           ]);

@@ -149,6 +149,12 @@ interface RemoteSubmissionReceipt {
   readonly undone?: boolean;
 }
 
+export interface SaidInChat {
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly delegated: boolean;
+}
+
 export interface RemoteCardRecord {
   readonly id: string;
   readonly ownerDesk: string;
@@ -181,12 +187,17 @@ export interface RemoteCardRecord {
   readonly snoozedUntil?: number | string | null;
   readonly cardRevision?: number;
   readonly contentDigest?: string;
+  readonly contentChangedAt?: number | null;
   readonly undoForMs?: number;
   readonly undoUntil?: number | string | null;
   readonly receipts?: ReadonlyArray<RemoteSubmissionReceipt>;
   readonly answer?: {
     readonly submissionKey?: string;
-    readonly provenance?: { readonly receiptId: string };
+    readonly provenance?: {
+      readonly receiptId: string;
+      readonly surface?: string;
+      readonly saidInChat?: SaidInChat;
+    };
     readonly values?: Readonly<Record<string, RemoteCardChoiceOption>>;
     readonly rows?: Readonly<Record<string, RemoteCardChoiceOption>>;
     readonly note?: string;
@@ -650,12 +661,14 @@ export interface RemoteDecisionInboxClient {
     { readonly record: RemoteCardRecord; readonly item: DecisionInboxItem },
     DecisionInboxUnavailableError | DecisionInboxItemNotFoundError
   >;
+  readonly sideChatAnswersEnabled: () => Effect.Effect<boolean>;
   readonly submitDecision: (input: {
     readonly record: RemoteCardRecord;
     readonly request: DecisionInboxAnswerRequest;
     readonly receiptId: string;
     readonly submissionKey: string;
     readonly t3MessageId?: string;
+    readonly saidInChat?: SaidInChat;
     readonly guardSeen?: string;
   }) => Effect.Effect<
     RemoteDecisionAnswerResult,
@@ -820,33 +833,38 @@ export function createRemoteDecisionInboxClient(
     return false;
   };
 
-  const postJson = Effect.fn("DecisionInboxRemote.postJson")(function* (input: {
+  const requestJson = Effect.fn("DecisionInboxRemote.requestJson")(function* (input: {
     readonly path: string;
     readonly bearerToken: string;
-    readonly body: unknown;
+    readonly body?: unknown;
     readonly operation: Operation;
   }) {
-    const serialized = yield* encodeJsonEffect(input.body).pipe(
-      Effect.mapError(
-        (cause) =>
-          new DecisionInboxUnavailableError({
-            operation: input.operation,
-            reason: "write_failed",
-            cause,
-          }),
-      ),
-    );
+    const serialized =
+      input.body === undefined
+        ? undefined
+        : yield* encodeJsonEffect(input.body).pipe(
+            Effect.mapError(
+              (cause) =>
+                new DecisionInboxUnavailableError({
+                  operation: input.operation,
+                  reason: "write_failed",
+                  cause,
+                }),
+            ),
+          );
 
     const outcome = yield* Effect.tryPromise({
       try: async (signal) => {
         const response = await fetchImpl(`${config.baseUrl}${input.path}`, {
-          method: "POST",
+          method: serialized === undefined ? "GET" : "POST",
           headers: {
             ...config.accessHeaders,
             authorization: `Bearer ${input.bearerToken}`,
             "content-type": "application/json",
           },
-          body: serialized,
+          ...(serialized === undefined
+            ? { cache: "no-store", redirect: "error" }
+            : { body: serialized }),
           signal,
         });
         const text = await response.text();
@@ -871,6 +889,17 @@ export function createRemoteDecisionInboxClient(
     return outcome.value;
   });
 
+  const sideChatAnswersEnabled = Effect.fn("DecisionInboxRemote.sideChatAnswersEnabled")(() =>
+    requestJson({
+      path: "/person/capabilities",
+      bearerToken: config.token,
+      operation: "answer",
+    }).pipe(
+      Effect.map(({ ok, json }) => ok && isRawRecord(json) && json.sideChatAnswers === true),
+      Effect.orElseSucceed(() => false),
+    ),
+  );
+
   const fetchViewPages = Effect.fn("DecisionInboxRemote.fetchViewPages")(function* (
     operation: Operation,
     view: "open" | "snoozed",
@@ -878,7 +907,7 @@ export function createRemoteDecisionInboxClient(
     const collected: RemoteCardRecord[] = [];
     let after: string | undefined;
     for (let page = 0; page < MAX_LIST_PAGES_PER_VIEW; page += 1) {
-      const response = yield* postJson({
+      const response = yield* requestJson({
         path: "/person/ListInbox",
         bearerToken: config.token,
         operation,
@@ -946,7 +975,7 @@ export function createRemoteDecisionInboxClient(
   const getDecision: RemoteDecisionInboxClient["getDecision"] = Effect.fn(
     "DecisionInboxRemote.getDecision",
   )(function* (operation, decisionId, project) {
-    const response = yield* postJson({
+    const response = yield* requestJson({
       path: "/person/GetDecision",
       bearerToken: config.token,
       operation,
@@ -984,7 +1013,7 @@ export function createRemoteDecisionInboxClient(
     "DecisionInboxRemote.submitDecision",
   )(function* (input) {
     const { record, request, receiptId, submissionKey, t3MessageId, guardSeen } = input;
-    const response = yield* postJson({
+    const response = yield* requestJson({
       path: "/person/SubmitDecision",
       bearerToken: config.token,
       operation: "answer",
@@ -999,9 +1028,11 @@ export function createRemoteDecisionInboxClient(
           submissionKey,
           provenance: {
             _tag: "PersonTap",
-            surface: "t3",
+            ...(input.saidInChat === undefined
+              ? { surface: "t3" }
+              : { surface: "side-chat", saidInChat: input.saidInChat }),
             receiptId,
-            ...(t3MessageId === undefined ? {} : { t3MessageId }),
+            ...(t3MessageId === undefined || input.saidInChat ? {} : { t3MessageId }),
           },
         },
       },
@@ -1077,7 +1108,7 @@ export function createRemoteDecisionInboxClient(
   const undoDecision: RemoteDecisionInboxClient["undoDecision"] = Effect.fn(
     "DecisionInboxRemote.undoDecision",
   )(function* (request) {
-    const response = yield* postJson({
+    const response = yield* requestJson({
       path: "/person/UndoDecision",
       bearerToken: config.token,
       operation: "undo",
@@ -1135,7 +1166,7 @@ export function createRemoteDecisionInboxClient(
     const nowMs = yield* Clock.currentTimeMillis;
     const snoozedUntilMs =
       request.until !== undefined ? Date.parse(request.until) : nowMs + DEFAULT_SNOOZE_DURATION_MS;
-    const response = yield* postJson({
+    const response = yield* requestJson({
       path: "/person/SnoozeDecision",
       bearerToken: config.token,
       operation: "defer",
@@ -1184,7 +1215,7 @@ export function createRemoteDecisionInboxClient(
     "DecisionInboxRemote.sleepForInvestigation",
   )(function* (request) {
     const wakeByMs = request.wakeBy !== undefined ? Date.parse(request.wakeBy) : undefined;
-    const response = yield* postJson({
+    const response = yield* requestJson({
       path: "/person/SleepForInvestigation",
       bearerToken: config.token,
       operation: "sleep",
@@ -1303,7 +1334,7 @@ export function createRemoteDecisionInboxClient(
         catch: (cause) =>
           new DecisionInboxSideChatError({ code: "not_configured", decisionId, cause }),
       });
-      const response = yield* postJson({
+      const response = yield* requestJson({
         path: input.path,
         bearerToken: jwt,
         operation: "list",
@@ -1345,7 +1376,7 @@ export function createRemoteDecisionInboxClient(
     const rawRecord = isRawRecord(json) && isRawRecord(json.record) ? json.record : json;
     const record = parseRemoteCardRecord(rawRecord);
     const mapped = record === null ? null : mapRemoteCardRecord(record);
-    if (record === null || mapped === null) {
+    if (record === null || record.id !== decisionId || mapped === null) {
       return yield* new DecisionInboxSideChatError({ code: "unavailable", decisionId });
     }
     records.set(record.id, record);
@@ -1422,7 +1453,7 @@ export function createRemoteDecisionInboxClient(
   // Untraced: called inside the long-lived remote live-stream loop.
   const runWebSocketOnce = Effect.fnUntraced(function* () {
     if (WebSocketCtor === undefined) return { opened: false };
-    const ticketRes = yield* postJson({
+    const ticketRes = yield* requestJson({
       path: "/ws-ticket",
       bearerToken: config.token,
       operation: "list",
@@ -1647,6 +1678,7 @@ export function createRemoteDecisionInboxClient(
   return {
     load,
     getDecision,
+    sideChatAnswersEnabled,
     submitDecision,
     undoDecision,
     snoozeDecision,

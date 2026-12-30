@@ -166,6 +166,14 @@ export function htmlRenderFrameHeight(reference: HtmlRenderReference, width: num
   return clampHtmlRenderHeight(Math.min(cap, whole));
 }
 
+export function htmlRenderFitsPhone(reference: HtmlRenderReference) {
+  const phoneHeights = reference.heights?.filter(([width]) => width <= 520);
+  if (!phoneHeights?.length) return false;
+  return phoneHeights.every(
+    ([width, height]) => htmlRenderFrameHeight(reference, width) >= Math.round(height),
+  );
+}
+
 export const clampHtmlRenderFitHeight = (contentHeight: number) =>
   Math.min(HTML_RENDER_MAX_FIT_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.ceil(contentHeight)));
 

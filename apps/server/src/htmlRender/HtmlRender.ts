@@ -10,6 +10,7 @@ import {
   HTML_RENDER_MAX_TITLE_LENGTH,
   HTML_RENDER_MEASURE_FONTS,
   HTML_RENDER_MEASURE_WIDTHS,
+  htmlRenderFitsPhone,
   htmlRenderTheme,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
@@ -648,9 +649,7 @@ const make = Effect.gen(function* () {
       return { heights: heights.toSorted(([left], [right]) => left - right), text };
     },
     Effect.catch((cause) =>
-      Effect.logWarning("Could not measure an HTML render; publishing it without heights.", {
-        cause,
-      }).pipe(Effect.as(undefined)),
+      Effect.logWarning("Could not measure an HTML render.", { cause }).pipe(Effect.as(undefined)),
     ),
   );
 
@@ -762,16 +761,23 @@ const make = Effect.gen(function* () {
     if (attachmentId === null || filePath === null) {
       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
     }
-    const baseReference: HtmlRenderReference = {
+    const measured = yield* measure(html);
+    const reference: HtmlRenderReference = {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
       height: clampHtmlRenderHeight(input.height),
+      ...(measured === undefined ? {} : { heights: measured.heights }),
     };
+    if (actions !== undefined && !htmlRenderFitsPhone(reference)) {
+      return yield* new HtmlRenderActionsError({
+        message:
+          "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.",
+      });
+    }
     return yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
       Effect.uninterruptible,
-      Effect.andThen(measure(html)),
-      Effect.tap((measured) =>
+      Effect.tap(() =>
         measured?.text
           ? fileSystem.writeFileString(extractedTextPath(filePath), measured.text).pipe(
               Effect.catch((cause) =>
@@ -799,24 +805,19 @@ const make = Effect.gen(function* () {
               );
             }),
       ),
-      Effect.andThen((measured) => {
-        const reference: HtmlRenderReference = {
-          ...baseReference,
-          ...(measured === undefined ? {} : { heights: measured.heights }),
-        };
-        return mcpSessions
-          .recordHtmlRender(
-            input.threadId,
-            {
-              html: source,
-              path: "path" in input ? input.path : undefined,
-              title: input.title,
-              height: input.height,
-            },
-            reference,
-          )
-          .pipe(Effect.as(reference));
-      }),
+      Effect.andThen(() =>
+        mcpSessions.recordHtmlRender(
+          input.threadId,
+          {
+            html: source,
+            path: "path" in input ? input.path : undefined,
+            title: input.title,
+            height: input.height,
+          },
+          reference,
+        ),
+      ),
+      Effect.as(reference),
       // An interrupted publish must leave neither an attachment nor a recoverable reference.
       Effect.onError(() =>
         Effect.all(
@@ -827,7 +828,7 @@ const make = Effect.gen(function* () {
                   Effect.ignore,
                 ),
             removeAttachmentFiles(fileSystem, filePath).pipe(Effect.ignore),
-            mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
+            mcpSessions.takeHtmlRender(input.threadId, input, reference).pipe(Effect.ignore),
           ],
           { discard: true },
         ),

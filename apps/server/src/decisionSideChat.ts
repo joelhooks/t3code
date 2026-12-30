@@ -1,0 +1,410 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import {
+  isEligibleHumanRulingMessage,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  formatComposerContextReference,
+  sanitizeComposerContextLabel,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
+import { DECISION_SIDE_CHAT_STARTERS } from "@t3tools/shared/decisionInbox";
+import { truncate } from "@t3tools/shared/String";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+
+import type { RemoteCardRecord } from "./decisionInboxRemote.ts";
+import { isPersonSession, senderOf } from "./orchestration-v2/messageSender.ts";
+
+export interface SideChatScope {
+  readonly threadId: ThreadId;
+  readonly environmentId: string;
+}
+
+export interface SideChatAnswer extends SideChatScope {
+  readonly messageId: string;
+  readonly delegated: boolean;
+  readonly contentDigest: string;
+  readonly choice?: string;
+  readonly rows?: Readonly<Record<string, string>>;
+}
+
+const isCardContext = Schema.is(
+  Schema.Struct({
+    itemId: Schema.NonEmptyString,
+    project: Schema.NonEmptyString,
+    title: Schema.NonEmptyString,
+    prompt: Schema.NonEmptyString,
+  }),
+);
+
+const filler = new Set(
+  [
+    "ok okay okey okie okidoki okiedokie okeydokey kk kay yes ya yep yea yeah yup yip sure surething absolutely",
+    "affirmative agreed agree approve approved alright allright fine soundsgood looksgood lgtm goahead doit go yessir ofcourse yesplease",
+    "thumbsup thumbs up sounds good looks great cool awesome perfect correct confirmed confirm it please thanks thank you",
+    "do so works course well indeed proceed no nope nah nay",
+    "love nice done excellent not",
+    "ja japp javisst jo okej visst gärna självklart bra tack precis kör nej einverstanden jawohl klar genau passt in ordnung bitte danke gut richtig nein",
+    "sí si vale claro de acuerdo deacuerdo está bien perfecto gracias por favor correcto dale listo oui ouais daccord accord est bien sûr biensûr ça marche merci parfait non bon très je suis hazlo adelante estoy alles klingt tudo concordo låter gör det",
+    "はい うん ええ 了解 了解です オーケー オッケー オッケイ いいよ そうです お願いします 承知しました わかりました 分かりました いいです 大丈夫です もちろん いいえ いいですね それでお願いします",
+    "네 넵 예 응 그래 좋아 좋아요 좋습니다 알겠어 알겠습니다 맞아요 물론 ᄋᄋ ᄋᄏ 아니요 그렇게 해 좋네요",
+    "tak jasne dobrze zgoda oczywiście pewnie proszę dzięki dziękuję nie sim certo tá beleza estábem esta bem com certeza obrigado obrigada pode não",
+    "да ага ок окей хорошо ладно конечно согласен согласна давай договорились верно точно спасибо пожалуйста нет отлично сделай это",
+    "好 好的 是 是的 行 可以 对 對 嗯 好啊 没问题 沒問題 同意 好吧 确认 確認 没错 沒錯 当然 當然 谢谢 謝謝 不 可以的 就这样",
+    "نعم हाँ हां ठीक है evet igen ใช่ vâng tamam ναι כן بله",
+  ]
+    .join(" ")
+    .split(" "),
+);
+
+function tokens(text: string, delegated = false): readonly string[] {
+  const normalized = text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\ufe0e\ufe0f\p{Cf}]/gu, "")
+    .replace(/\b[cd]['’](?=est\b|accord\b)/gu, "")
+    .replace(/n['’]t\b/gu, " not")
+    .replace(/['’](?:s|m|re)\b/gu, "")
+    .replace(/\+\s*1(?!\d)|:thumbs?_?up:|:skin-tone-\d:/gu, " ");
+  const answer = delegated
+    ? normalized
+        .replace(/\b(?:does\s+)?not\s+(?:really\s+)?(?:care|matter|mind|know)\b/gu, " ")
+        .replace(/^\s*not\s+sure\b(?!\s+you\s+should\b)|\bnot\s+sure(?=\s*[,.])/gu, " ")
+    : normalized;
+  return answer.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+}
+
+function isFiller(word: string) {
+  return (
+    filler.has(word) ||
+    /^(?:y+e+[asp]+h*|ye+a+h*|yu+p+|o+k+(?:a+y+)?|k{2,}|(?:yes|ok|oui|ja|да|好[的啊吧]?|是的?|嗯|对|네|넵|응|はい|うん)+)$/u.test(
+      word,
+    )
+  );
+}
+
+// These complete ordinary agreements but can also name a choice on their own.
+const neutral = new Set(
+  "then work right all now ahead that this for to me with of thing very much is let send ship make problem idea".split(
+    " ",
+  ),
+);
+
+function exactOption(choice: DecisionInboxItem["choices"][number], text: string) {
+  const normalized = text.normalize("NFKC").toLowerCase();
+  return choice.options.filter((option) =>
+    [option.id, option.label].some((value) => value.normalize("NFKC").toLowerCase() === normalized),
+  );
+}
+
+function bareAgreement(text: string, item?: DecisionInboxItem) {
+  const words = tokens(text);
+  const phrase = words.join(" ");
+  if (words.length === 1 && (neutral.has(phrase) || /^[iky]$/u.test(phrase))) {
+    // The first read locates the card. Get and the final read can check its actual labels.
+    return (
+      item !== undefined && !item.choices.some((choice) => exactOption(choice, text).length === 1)
+    );
+  }
+  return (
+    words.every((word) => isFiller(word) || neutral.has(word) || word === "i") ||
+    isFiller(words.join("")) ||
+    phrase === "sounds like a plan" ||
+    phrase === "w porządku"
+  );
+}
+
+export function isSideChatQuestion(text: string, words = tokens(text)) {
+  return (
+    /[?？؟]/u.test(text) ||
+    /^(?:what|whats|which|why|whys|how|hows|who|whos|where|wheres|when|is|are|does|did|can|could|should|explain|wdyt)$/u.test(
+      words[0] ?? "",
+    )
+  );
+}
+
+function delegatedPick(words: readonly string[], question: boolean) {
+  const phrase = words.join(" ");
+  if (
+    question &&
+    !/^(?:can|could|would|will) you (?:just |please )?(?:pick|choose|decide)\b/u.test(phrase)
+  )
+    return false;
+  if (/\b(?:what|which) (?:do|would) you\b/u.test(phrase)) return false;
+  const we = words.indexOf("we");
+  if (we !== -1 && words.includes("decide", we + 1)) return false;
+  if (/\b(?:later|tomorrow|i (?:ll |will )?decide|let me decide)\b/u.test(phrase)) return false;
+  return (
+    /(?:^| )(?:pick|choose|decide|your call|up to you|whatever you think|rec|recommend|recommendation|surprise me|suggest|suggestion|dealer choice|best one|best option)(?: |$)/u.test(
+      phrase,
+    ) ||
+    /(?:^| )(?:wähl|wähle|entscheide|deine wahl|deine entscheidung|empfehlung|elige|tú decides|recomendación|choisis|décide|à toi de choisir|recommandation|wybierz|zdecyduj|twój wybór|escolha|escolhe|decida|recomendação|выбери|реши|на твой выбор|välj|bestäm|du väljer|du bestämmer)(?: |$)/u.test(
+      phrase,
+    ) ||
+    /選んで|決めて|任せします|任せます|任せる|골라|정해 줘|결정해|你选|你来选|你来决定|帮我选|你决定|你選|你來選|你來決定|幫我選/u.test(
+      phrase,
+    )
+  );
+}
+
+const numbers = ["one", "two", "three", "four", "five"];
+const numberPrefixes = new Set(["option", "choice", "number", "pick", "take", "use", "choose"]);
+const ordinals = [
+  "first",
+  "second",
+  "third",
+  "fourth",
+  "fifth",
+  "sixth",
+  "seventh",
+  "eighth",
+  "ninth",
+  "tenth",
+];
+const generic = new Set([
+  "the",
+  "an",
+  "and",
+  "or",
+  "one",
+  "option",
+  "choice",
+  "pick",
+  "use",
+  "choose",
+  "take",
+  "want",
+  "on",
+]);
+
+export function matchesSideChatChoice(
+  item: DecisionInboxItem,
+  values: Readonly<Record<string, string>>,
+  text: string,
+  delegated = false,
+) {
+  const words = tokens(text, delegated);
+  if (words.includes("not") || words.includes("never")) return false;
+  const question = isSideChatQuestion(text, words);
+  if (delegated) return delegatedPick(words, question);
+  if (question) return false;
+  return item.choices.every((choice) => {
+    const index = choice.options.findIndex((option) => option.id === values[choice.key]);
+    const option = choice.options[index];
+    if (!option) return false;
+    const exact = exactOption(choice, text);
+    if (exact.length) return exact.length === 1 && exact[0] === option;
+    const terms = (candidate: typeof option) =>
+      tokens([candidate.id, candidate.label, candidate.outcome].join(" "));
+    const distinct = new Set(terms(option));
+    for (const other of choice.options) {
+      if (other === option) continue;
+      for (const term of terms(other)) distinct.delete(term);
+    }
+    return words.some(
+      (word, position) =>
+        (item.choices.length === 1 &&
+          (word === ordinals[index] ||
+            (word === numbers[index] &&
+              (position === 0 || numberPrefixes.has(words[position - 1]!))) ||
+            word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1))) ||
+        (distinct.has(word) &&
+          !isFiller(word) &&
+          !neutral.has(word) &&
+          (word === "a"
+            ? position === words.length - 1 || words[position - 1] === "option"
+            : !generic.has(word) ||
+              word === option.id.toLowerCase() ||
+              word === option.label.toLowerCase())),
+    );
+  });
+}
+
+function received(message: OrchestrationV2ConversationMessage) {
+  const stamp = senderOf(message);
+  return stamp?.receivedAt === undefined
+    ? DateTime.toEpochMillis(message.createdAt)
+    : Date.parse(stamp.receivedAt);
+}
+
+function fromPerson(message: OrchestrationV2ConversationMessage) {
+  const stamp = senderOf(message);
+  const session = stamp?.sentBy;
+  return (
+    isEligibleHumanRulingMessage(message) &&
+    !message.senderThreadId &&
+    !message.linkedSender &&
+    !message.htmlCardAction &&
+    !message.notification &&
+    !message.delegatedCompletion &&
+    !message.idleCompaction &&
+    !message.delivery?.sender &&
+    !stamp?.answer &&
+    !!stamp?.receivedAt &&
+    !!session &&
+    isPersonSession(session) &&
+    !!session.proofKeyThumbprint?.trim() &&
+    (stamp.edits ?? []).every(
+      (edit) =>
+        edit.typedByPerson === true &&
+        edit.by?.sessionId === session.sessionId &&
+        edit.by.proofKeyThumbprint === session.proofKeyThumbprint &&
+        isPersonSession(edit.by),
+    )
+  );
+}
+
+// Both clients append a single reference to the first local message. The stored record, never
+// tool arguments or a pasted chip, identifies the attachment and survives a server restart.
+function attachedCard(message: OrchestrationV2ConversationMessage) {
+  const records = message.context?.records;
+  const record = records?.[0];
+  if (
+    records?.length !== 1 ||
+    record?.kind !== "decision" ||
+    !("payload" in record) ||
+    !isCardContext(record.payload) ||
+    !fromPerson(message)
+  )
+    return;
+  const { project, itemId, title, prompt } = record.payload;
+  if (
+    record.contextId !== toKindScopedComposerContextId("decision", project + ":" + itemId) ||
+    record.label !== sanitizeComposerContextLabel(title, "decision")
+  )
+    return;
+  const reference = formatComposerContextReference(record);
+  const suffix = "\n\n" + reference;
+  if (message.text !== reference && !message.text.endsWith(suffix)) return;
+  const words = message.text === reference ? "" : message.text.slice(0, -suffix.length);
+  if (
+    words !== words.trimEnd() ||
+    words.includes("t3-context:") ||
+    words.includes("Help me think through this decision.") ||
+    words.includes("<t3-context")
+  )
+    return;
+  return { project, itemId, title, prompt, words };
+}
+
+export function readSideChatMessages(
+  thread: OrchestrationV2AppThread,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  item?: DecisionInboxItem,
+) {
+  if (
+    !thread.lineage.sideChat ||
+    thread.deletedAt ||
+    thread.archivedAt ||
+    thread.handoff?.state === "departing" ||
+    thread.handoff?.state === "departed"
+  )
+    return;
+  // createdAt can move when a message is promoted. Never promote an older answer past a
+  // newer, ineligible message (including an agent relay), or break a timestamp tie by id.
+  const local = messages
+    .filter((message) => message.threadId === thread.id && message.role === "user")
+    .toSorted((a, b) => received(a) - received(b));
+  const opening = local[0];
+  if (!opening || !(received(opening) >= DateTime.toEpochMillis(thread.createdAt))) return;
+  const card = attachedCard(opening);
+  if (!card) return;
+  const queued = new Set(
+    runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+  );
+  const eligible = (message: OrchestrationV2ConversationMessage) => {
+    const words = (message === opening ? card.words : message.text).trim();
+    if (
+      queued.has(message.id) ||
+      !fromPerson(message) ||
+      message.attachments.length ||
+      !words ||
+      bareAgreement(words, item) ||
+      DECISION_SIDE_CHAT_STARTERS.some((starter) => starter === words) ||
+      (message !== opening &&
+        (senderOf(message)?.typedByPerson !== true || message.context?.records.length))
+    )
+      return;
+    return {
+      messageId: message.id,
+      words,
+      receivedAt: received(message),
+      opening: message === opening ? card : undefined,
+    };
+  };
+  const latest = local.at(-1)!;
+  const preceding = local.at(-2);
+  return {
+    project: card.project,
+    itemId: card.itemId,
+    latest: preceding && !(received(latest) > received(preceding)) ? undefined : eligible(latest),
+    earlierMessageIds: () =>
+      local
+        .filter((message) => received(message) < received(latest) && eligible(message))
+        .map((message) => message.id),
+  };
+}
+
+export function currentSideChatTerms(
+  item: DecisionInboxItem,
+  record: RemoteCardRecord,
+  message: NonNullable<NonNullable<ReturnType<typeof readSideChatMessages>>["latest"]>,
+) {
+  const changed = record.contentChangedAt;
+  if (
+    typeof changed !== "number" ||
+    !Number.isSafeInteger(changed) ||
+    changed < 0 ||
+    !(changed <= message.receivedAt)
+  )
+    return false;
+  const opening = message.opening;
+  if (!opening) return true;
+  // Older clients store rendered options, with no digest. The app's instruction and secret
+  // handling reminder follow the final choice block. Neither is part of the person's words.
+  const options = item.choices
+    .map((choice) =>
+      [
+        choice.label + ":",
+        ...choice.options.map(
+          (option) =>
+            "- " +
+            option.label +
+            (choice.suggest === option.id ? " (recommended)" : "") +
+            (option.outcome ? ": " + option.outcome : ""),
+        ),
+      ].join("\n"),
+    )
+    .join("\n\n");
+  const beforeInstruction = opening.prompt
+    .replace(/\n\nHard rule: Never ask the user [^\n]+logging its value\.$/u, "")
+    .replace(
+      /\n\nWork on the user's note and feedback for this decision\. [^\n]+once finished\.$/u,
+      "",
+    );
+  const suffix = "\n\n" + options;
+  if (opening.title !== item.title || !beforeInstruction.endsWith(suffix)) return false;
+  // Anchor the first choice to the preceding body, facts or item metadata. A suffix alone
+  // also matches a card that lost its first question.
+  const prefix = beforeInstruction.slice(0, -suffix.length);
+  if (item.body.trim()) return prefix.endsWith("\n\n" + truncate(item.body, 2_000));
+  if (item.facts?.length)
+    return prefix.endsWith(
+      "\n\nFacts:\n" + item.facts.map(({ k, v }) => "- " + k + ": " + v).join("\n"),
+    );
+  return prefix
+    .slice(prefix.lastIndexOf("\n\n") + 2)
+    .startsWith("Item: " + item.itemId + " (" + item.project + ")");
+}
+
+export function boundTo(record: RemoteCardRecord, scope: SideChatScope) {
+  return (
+    record.sideChatRef?.threadId === scope.threadId &&
+    record.sideChatRef.environmentId === scope.environmentId
+  );
+}

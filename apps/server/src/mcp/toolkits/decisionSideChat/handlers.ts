@@ -14,37 +14,66 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
     case "not_found":
     case "closed":
+    case "answer_changed":
     case "invalid_request":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "not_configured":
+    case "outcome_unknown":
     case "unavailable":
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
   }
 };
 
-const callingThreadId = (operation: string) =>
+const refused = (error: DecisionInboxSideChatError) =>
+  new OrchestratorMcpFailure({
+    code: toMcpFailure(error).code,
+    message: error.message + " Show the card now with decision_show. Do not claim it was recorded.",
+  });
+
+const callingScope = (operation: string) =>
   McpInvocationContext.McpInvocationContext.pipe(
     Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, operation)),
-    Effect.map(({ thread }) => thread.threadId),
+    Effect.map(({ thread, environmentId }) => ({ threadId: thread.threadId, environmentId })),
   );
 
 export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
   decision_GetDecision_ask: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const threadId = yield* callingThreadId("decision_GetDecision_ask");
+      const scope = yield* callingScope("decision_GetDecision_ask");
       const inbox = yield* DecisionInbox.DecisionInbox;
-      const decision = yield* inbox
-        .sideChatGetDecision({
-          threadId,
-          ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
-        })
+      return yield* inbox
+        .sideChatGetDecision({ ...input, ...scope })
         .pipe(Effect.mapError(toMcpFailure));
-      return { decision };
+    }),
+  ),
+  decision_AnswerDecision_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* callingScope("decision_AnswerDecision_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox.sideChatAnswer({ ...input, ...scope }).pipe(Effect.mapError(refused));
+    }),
+  ),
+  decision_UndoDecision_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* callingScope("decision_UndoDecision_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox.sideChatUndo({ ...input, ...scope }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: toMcpFailure(error).code,
+              message:
+                (error.code === "unavailable"
+                  ? "The service could not confirm the undo. The result is unknown."
+                  : "Could not undo. " + error.message) + " Show the card now with decision_show.",
+            }),
+        ),
+      );
     }),
   ),
   decision_AnnotateDecision_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const threadId = yield* callingThreadId("decision_AnnotateDecision_send");
+      const { threadId } = yield* callingScope("decision_AnnotateDecision_send");
       const inbox = yield* DecisionInbox.DecisionInbox;
       return yield* inbox
         .sideChatAnnotateDecision({
@@ -59,11 +88,11 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
   ),
   decision_WakeDecision_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const threadId = yield* callingThreadId("decision_WakeDecision_send");
+      const scope = yield* callingScope("decision_WakeDecision_send");
       const inbox = yield* DecisionInbox.DecisionInbox;
       return yield* inbox
         .sideChatWakeDecision({
-          threadId,
+          ...scope,
           ...(input.summary === undefined ? {} : { summary: input.summary }),
           ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
           ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),

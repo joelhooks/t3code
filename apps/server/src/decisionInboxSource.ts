@@ -130,9 +130,11 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       "not_configured",
       "unbound_thread",
       "decision_mismatch",
+      "answer_changed",
       "not_found",
       "closed",
       "invalid_request",
+      "outcome_unknown",
       "unavailable",
     ]),
     decisionId: Schema.optional(Schema.String),
@@ -149,10 +151,14 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
         return "This thread can only access the decision card it is bound to.";
       case "not_found":
         return "The bound decision card was not found.";
+      case "answer_changed":
+        return "The recorded answer changed.";
       case "closed":
         return "The bound decision card is already closed.";
       case "invalid_request":
         return "The decision side-chat request was rejected.";
+      case "outcome_unknown":
+        return "The submission outcome is unknown. Check the card before trying again.";
       case "unavailable":
         return "The remote decision store could not be reached.";
     }

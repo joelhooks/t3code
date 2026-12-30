@@ -6,6 +6,7 @@ import {
   createHtmlRenderReplyHandler,
   htmlRenderSettledMessage,
   readHtmlRenderReplyRequest,
+  htmlRenderFitsPhone,
   htmlRenderFrameHeight,
   htmlRenderFitHeight,
   injectHtmlRenderBootstrap,
@@ -66,6 +67,56 @@ describe("HTML card reply references", () => {
     );
     expect(confirm).toHaveBeenCalledWith(text);
     expect(apply).toHaveBeenCalledWith(text);
+  });
+});
+
+describe("htmlRenderFitsPhone", () => {
+  it("requires at least one phone measurement", () => {
+    expect(htmlRenderFitsPhone(reference)).toBe(false);
+    expect(htmlRenderFitsPhone({ ...reference, heights: [] })).toBe(false);
+    expect(htmlRenderFitsPhone({ ...reference, heights: [[521, 100]] })).toBe(false);
+  });
+
+  it("checks every phone width through 520 px and ignores wider overflow", () => {
+    const fits = (width: number) =>
+      htmlRenderFitsPhone({
+        ...reference,
+        heights: [
+          [320, 500],
+          [width, 900],
+          [728, 800],
+        ],
+      });
+    expect(fits(520)).toBe(false);
+    expect(fits(521)).toBe(true);
+  });
+
+  it("compares whole pixels and rejects even one pixel beyond the frame", () => {
+    const fits = (height: number) =>
+      htmlRenderFitsPhone({
+        ...reference,
+        height: 800,
+        heights: [
+          [375, height],
+          [728, 900],
+        ],
+      });
+    expect(fits(800.49)).toBe(true);
+    expect(fits(800.5)).toBe(false);
+    expect(fits(801)).toBe(false);
+  });
+
+  it("allows phone expansion up to the frame cap when the desktop page fits", () => {
+    const fits = (height: number) =>
+      htmlRenderFitsPhone({
+        ...reference,
+        heights: [
+          [430, height],
+          [728, 400],
+        ],
+      });
+    expect(fits(2000)).toBe(true);
+    expect(fits(2001)).toBe(false);
   });
 });
 
