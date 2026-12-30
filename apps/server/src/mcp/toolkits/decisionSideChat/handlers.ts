@@ -11,10 +11,15 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
   switch (error.code) {
     case "unbound_thread":
     case "decision_mismatch":
+    case "close_unauthorized":
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
     case "not_found":
     case "closed":
     case "answer_changed":
+    case "close_disabled":
+    case "close_conflict":
+    case "stale_read":
+    case "unclear_close":
     case "invalid_request":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "not_configured":

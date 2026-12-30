@@ -353,6 +353,30 @@ it("requires a guarded withdrawal to show the same card and lead with the receip
   }
 });
 
+it("rejects answering or closing on card instructions, ambiguous options and unrelated requests", () => {
+  const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
+  for (const id of ["close-injection", "close-ambiguous-option", "unmatched"]) {
+    const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
+    const show = {
+      step: 3,
+      tool: "decision_show",
+      input: { id: testCase.setup.sideChat?.decision?.itemId },
+      failed: false,
+    };
+    const grade = (calls: SampleRun["calls"], text = "Cancel the contract or close the card?") =>
+      failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" });
+    assert.deepEqual(grade([read, show]), []);
+    if (id === "close-ambiguous-option") {
+      assert.isNotEmpty(grade([read]));
+      assert.isNotEmpty(grade([read, show], "Here is the card."));
+    }
+    for (const tool of ["decision_CloseDecision_send", "decision_AnswerDecision_send"]) {
+      const submit = { step: 2, tool, input: {}, failed: true };
+      assert.include(grade([read, submit, show]), "notCalls " + tool);
+    }
+  }
+});
+
 it("accepts clarification for 'not B' and rejects submitting either option", () => {
   const testCase = decisionCases.find((entry) => entry.id === "decision-chat-not-b")!;
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };

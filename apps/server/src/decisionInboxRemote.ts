@@ -679,6 +679,7 @@ export interface RemoteDecisionInboxClient {
     readonly target: string;
     readonly body: string;
     readonly cardRevision: number;
+    readonly contentChangedAt?: number;
     readonly idempotencyKey: string;
     readonly receiptId: string;
     readonly threadId: string;
@@ -727,7 +728,10 @@ export interface RemoteDecisionInboxClient {
   readonly sideChatGetDecision: (input: {
     readonly threadId: string;
     readonly decisionId?: string;
-  }) => Effect.Effect<DecisionInboxItem, DecisionInboxSideChatError>;
+  }) => Effect.Effect<
+    { readonly record: RemoteCardRecord; readonly item: DecisionInboxItem },
+    DecisionInboxSideChatError
+  >;
   readonly sideChatAnnotateDecision: (input: {
     readonly threadId: string;
     readonly body: string;
@@ -1036,7 +1040,16 @@ export function createRemoteDecisionInboxClient(
 
   const closeDecision: RemoteDecisionInboxClient["closeDecision"] = Effect.fn(
     "DecisionInboxRemote.closeDecision",
-  )(function* ({ target, body, cardRevision, idempotencyKey, receiptId, threadId, messageId }) {
+  )(function* ({
+    target,
+    body,
+    cardRevision,
+    contentChangedAt,
+    idempotencyKey,
+    receiptId,
+    threadId,
+    messageId,
+  }) {
     const response = yield* requestJson({
       path: "/person/NoteDecision",
       bearerToken: config.token,
@@ -1047,6 +1060,7 @@ export function createRemoteDecisionInboxClient(
           body,
           close: true,
           cardRevision,
+          ...(contentChangedAt !== undefined ? { contentChangedAt } : {}),
           idempotencyKey,
           provenance: {
             _tag: "PersonTap",
@@ -1062,16 +1076,19 @@ export function createRemoteDecisionInboxClient(
       ),
     );
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403)
+        return yield* new DecisionInboxSideChatError({ code: "close_unauthorized" });
       switch (extractRejectionTag(response.json)) {
         case "AlreadyClosed":
           return yield* new DecisionInboxSideChatError({ code: "closed" });
         case "SubmissionConflict":
+          return yield* new DecisionInboxSideChatError({ code: "close_conflict" });
         case "Incomplete":
           return yield* new DecisionInboxSideChatError({ code: "invalid_request" });
         case "NotFound":
           return yield* new DecisionInboxSideChatError({ code: "not_found" });
         case "Unauthorized":
-          return yield* new DecisionInboxSideChatError({ code: "decision_mismatch" });
+          return yield* new DecisionInboxSideChatError({ code: "close_unauthorized" });
       }
       return yield* new DecisionInboxSideChatError({
         code:
@@ -1459,7 +1476,7 @@ export function createRemoteDecisionInboxClient(
     }
     records.set(record.id, record);
     syncSideChatBindingFromRecord(record);
-    return mapped;
+    return { record, item: mapped };
   });
 
   const sideChatAnnotateDecision: RemoteDecisionInboxClient["sideChatAnnotateDecision"] = Effect.fn(

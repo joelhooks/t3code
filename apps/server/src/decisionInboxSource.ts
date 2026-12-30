@@ -131,6 +131,11 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       "unbound_thread",
       "decision_mismatch",
       "answer_changed",
+      "close_disabled",
+      "close_unauthorized",
+      "close_conflict",
+      "stale_read",
+      "unclear_close",
       "not_found",
       "closed",
       "invalid_request",
@@ -153,6 +158,16 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
         return "The bound decision card was not found.";
       case "answer_changed":
         return "The recorded answer changed.";
+      case "close_disabled":
+        return "Closing cards from side chat is off or unavailable.";
+      case "close_unauthorized":
+        return "You are not authorized to close this card.";
+      case "close_conflict":
+        return "The card changed or the message was already used. This request closed nothing.";
+      case "stale_read":
+        return "The card or message changed or needs a fresh read. Read it again before closing.";
+      case "unclear_close":
+        return "The request is unclear. If they mean to withdraw, ask the person to say 'close this card'.";
       case "closed":
         return "The bound decision card is already closed.";
       case "invalid_request":
