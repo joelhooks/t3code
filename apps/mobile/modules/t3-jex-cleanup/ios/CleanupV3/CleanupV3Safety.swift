@@ -162,6 +162,15 @@ nonisolated enum CleanupV3Safety {
         "to", "of", "is", "are", "was", "were",
     ]
 
+    /// Whole words another word can begin with, so not a broken-off start: "don't add, address it".
+    private static let shortWords = Set("""
+        act add aim app art ask bad ban bar bed bet bid big bit box bug bus buy bye can cap car cat cut dad day dig do doc dog dry eat \
+        end eye far fit fix fly for fun gap gas get go hit hot how hub in ice it job jog key kid kit lab law lay leg let lie log lot \
+        low man map may me men mix mod mom mop net new now off old on one or out own pad pan par pay pen per pet pin pop pot pro pub put \
+        ran raw red rip rob row rub run saw say sea see set sit six sky so sub sum sun tag tap tax tea ten tie tip toe ton too top toy \
+        try two up use van vet war wax way web wet win yes zip
+        """.split(separator: " ").map(String.init))
+
     private static func plain(_ word: String) -> String {
         CleanupV3ITN.norm(word).replacingOccurrences(of: "\u{2019}", with: "'")
     }
@@ -213,7 +222,7 @@ nonisolated enum CleanupV3Safety {
         guard let last = cut.last, end + cut.count <= words.count, !cut.contains(where: { endsSentence(words[$0]) }) else { return false }
         let said = cut.map { plain(words[$0]) }, again = (end..<end + cut.count).map { plain(words[$0]) }
         guard said.dropLast().elementsEqual(again.dropLast()), let a = said.last, let b = again.last, !a.isEmpty else { return false }
-        if a != b { return a.count <= 3 && b.hasPrefix(a) }
+        if a != b { return a.count <= 3 && b.hasPrefix(a) && !shortWords.contains(a) }
         return unfinished.contains(a) || plain(words[last]).hasSuffix("n't") || said.contains { $0 == "not" || $0.hasSuffix("n't") }
     }
 
