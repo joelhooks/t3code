@@ -40,7 +40,7 @@ Check that the case builds with `--dry-run --case <id>`. Then run it on the text
 
 ## Native HTML card actions
 
-The default run skips `cases/html-card-actions.ndjson` while native buttons are off. To build the four requests without model calls, run this from `evals/`.
+The default run skips `cases/html-card-actions.ndjson` while native buttons are off. To build the requests without model calls, run this from `evals/`.
 
 ```sh
 T3CODE_ENABLE_HTML_CARD_ACTIONS=1 pnpm mcp-tool-use --dry-run --cases mcp-tool-use/cases/html-card-actions.ndjson --samples 1

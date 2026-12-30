@@ -165,25 +165,34 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
-  it.effect("releases held agent messages once a later run completes, not the user's", () => {
-    const story = Story.make({ name: "queue-release-held-agent" });
-    const t1 = Thread.ref("held-agent");
+  it.effect("only a success on the queued provider releases a person's failure hold", () => {
+    const story = Story.make({
+      name: "queue-release-provider",
+      defaultModel: codexModel,
+      providers: { codex: { driver: "codex" }, codex_alt: { driver: "codex" } },
+    });
+    const t1 = Thread.ref("held-provider");
+    const agent = { createdBy: "agent", creationSource: "server" } as const;
     return story(
       Story.runningTurn(t1, "active"),
       Story.when(
-        Thread.queue(t1, "agent-issue", { createdBy: "agent", creationSource: "server" }),
-        Thread.queue(t1, "user-follow-up"),
+        Thread.queue(t1, "original provider", { modelSelection: codexModel }),
+        Thread.queue(t1, "follow the thread"),
+        Thread.queue(t1, "agent mail", agent),
       ),
       Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
-      Story.runs(t1, ["failed", "queued:held", "queued:held"]),
-
-      // A new turn completing releases the held agent message while leaving the user's held.
-      Story.when(Thread.send(t1, "tick", { createdBy: "agent", creationSource: "server" })),
-      Story.turnStarts(t1, "tick"),
+      Story.runs(t1, ["failed", "queued:held", "queued:held", "queued:held"]),
+      Story.when(Thread.send(t1, "tick", { ...agent, modelSelection: altModel })),
+      Story.call(story.providers.codex.unloadThread, { threadId: t1 }),
+      Story.succeed(story.providers.codex.unloadThread),
+      Story.turnStarts(t1, /tick$/, { provider: story.providers.codex_alt }),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.turnStarts(t1, "agent-issue"),
+      Story.turnStarts(t1, /follow the thread$/, { provider: story.providers.codex_alt }),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
+      Story.turnStarts(t1, /agent mail$/, { provider: story.providers.codex_alt }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "queued:held", "completed", "completed", "completed"]),
+      Story.projection(t1, (p) => assert.equal(p.runs[1]?.queueHoldReason, "provider_failure")),
     );
   });
 
@@ -290,38 +299,30 @@ describe("Spec: Queue and Holds", () => {
       );
     });
 
-    it.effect.each(["resumes", "removes"] as const)(
-      "passes a person's message after a success, which waits until the person %s it",
-      (person) => {
+    it.effect(
+      "delivers a person's messages in order before later mail after a successful retry",
+      () => {
         const t1 = Thread.ref("mail-person-between");
         return story(
           ...agentTurn(t1),
           Story.when(
             Thread.queue(t1, "one", agent),
-            Thread.queue(t1, "my question"),
+            Thread.queue(t1, "first question"),
+            Thread.queue(t1, "second question"),
             Thread.queue(t1, "two", agent),
           ),
           Story.emit(failed(t1)),
           Story.turnStarts(t1, /one$/),
-          Story.runs(t1, ["failed", "running", "queued:held", "queued:held"]),
+          Story.runs(t1, ["failed", "running", "queued:held", "queued:held", "queued:held"]),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, "first question"),
+          Story.runs(t1, ["failed", "completed", "running", "queued", "queued"]),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, "second question"),
           Story.emit(Provider.turnCompleted(t1)),
           Story.turnStarts(t1, /two$/),
           Story.emit(Provider.turnCompleted(t1)),
-          Story.runs(t1, ["failed", "completed", "queued:held", "completed"]),
-          Story.projection(t1, (p) => {
-            const waiting = p.runs.find((run) => run.status === "queued");
-            assert.isNumber(waiting?.queuePosition);
-            assert.equal(
-              p.messages.find((message) => message.id === waiting?.userMessageId)?.text,
-              "my question",
-            );
-          }),
-          ...(person === "resumes"
-            ? [Story.when(Thread.resumeQueue(t1)), Story.turnStarts(t1, "my question")]
-            : [
-                Story.when(Thread.cancelQueued(t1)),
-                Story.runs(t1, ["failed", "completed", "cancelled:held", "completed"]),
-              ]),
+          Story.runs(t1, ["failed", "completed", "completed", "completed", "completed"]),
         );
       },
     );
@@ -727,8 +728,9 @@ describe("Spec: Queue and Holds", () => {
         // When the active run fails, the provider wake still starts while the user's message is held.
         Story.emit(Provider.turnFailed(t1, { message: "HTTP 502" })),
         Story.turnStarts(t1, "provider-wake"),
+        Story.runs(t1, ["failed", "running", "queued:held"]),
         Story.emit(Provider.turnCompleted(t1)),
-        Story.runs(t1, ["failed", "completed", "queued:held"]),
+        Story.turnStarts(t1, "queued-user"),
       );
     },
   );

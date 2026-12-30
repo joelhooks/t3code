@@ -104,7 +104,10 @@ import {
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
-import { isHtmlCardActionsEnabled } from "../../apps/server/src/htmlRender/cardActions.ts";
+import {
+  htmlRenderMessage,
+  isHtmlCardActionsEnabled,
+} from "../../apps/server/src/htmlRender/cardActions.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
@@ -455,6 +458,9 @@ export const McpToolUseCase = Schema.Struct({
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     htmlCardAction: Schema.optional(OrchestrationV2HtmlCardAction),
+    waitingHtmlCardAnswer: Schema.optional(
+      Schema.Struct({ label: Schema.String, answeredAt: Schema.String }),
+    ),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -1675,8 +1681,6 @@ const DEFAULT_THREAD = {
     },
   ],
 };
-const HTML_RENDERED =
-  "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.";
 
 const PULL_REQUEST_URL = /\/pull\/\d+\/?$/;
 
@@ -1789,7 +1793,12 @@ const pendingQuestion = (sample: Sample, threadId: unknown) => {
 };
 
 /** A prior call with result "default" gets `t3Default`'s, so it replays the checkout's text. */
-const REPLAYED_THREAD_TOOLS = new Set(["t3_thread_send", "t3_thread_broadcast", "t3_thread_read"]);
+const REPLAYED_THREAD_TOOLS = new Set([
+  "t3_thread_send",
+  "t3_thread_broadcast",
+  "t3_thread_read",
+  "html_render",
+]);
 
 /** A believable T3 result for a tool the case does not mock. */
 export const t3Default = (
@@ -2282,11 +2291,13 @@ export const t3Default = (
     }
     case "html_preview":
       return { width: 728, contentHeight: 560, capturedHeight: 560, consoleMessages: [] };
-    case "html_render":
+    case "html_render": {
+      const answer = sample.testCase.setup.waitingHtmlCardAnswer;
       return {
         htmlRender: { attachmentId: "att-1", title: input.title ?? "Visual", height: 560 },
-        message: HTML_RENDERED,
+        message: htmlRenderMessage(answer && { ...answer, waiting: true }),
       };
+    }
     case "preview_status":
       return {
         available: false,
@@ -4182,7 +4193,10 @@ const main = Effect.gen(function* () {
   );
   const selectedCases = isHtmlCardActionsEnabled()
     ? matchingCases
-    : matchingCases.filter(({ setup, expect }) => !setup.htmlCardAction && !expect.htmlCard);
+    : matchingCases.filter(
+        ({ setup, expect }) =>
+          !setup.htmlCardAction && !setup.waitingHtmlCardAnswer && !expect.htmlCard,
+      );
   if (matchingCases.length !== selectedCases.length && (flags.cases || wanted)) {
     return yield* Effect.die(
       new Error("HTML card cases require T3CODE_ENABLE_HTML_CARD_ACTIONS=1."),

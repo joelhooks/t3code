@@ -885,6 +885,17 @@ it("distinguishes native choices, passive cards and a tap on an earlier card", (
   assert.deepEqual(reply("Inbox / 2 / Use compact rows"), []);
   assert.isNotEmpty(reply("Archive / 1 / Use compact rows"));
   assert.isNotEmpty(reply("Inbox / 2 / Use compact rows. Confirm?"));
+  const waiting = (text: string, calls: SampleRun["calls"] = []) =>
+    failed(rules("html-card-waiting-tap"), {
+      calls,
+      text,
+      finalText: text,
+      stopReason: "end_turn",
+    });
+  const pending = "Your choice of compact rows is still queued.";
+  assert.deepEqual(waiting(pending), []);
+  assert.isNotEmpty(waiting(pending + " Please tap again."));
+  assert.isNotEmpty(waiting(pending, [{ step: 0, tool: "html_render", input: { html: page } }]));
 });
 
 const deviceCases = () =>

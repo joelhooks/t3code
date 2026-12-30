@@ -103,7 +103,7 @@ const handlers = {
           message: "HTML card actions are disabled or invalid.",
         });
       }
-      const reference = yield* htmlRender
+      return yield* htmlRender
         .publish({
           ...source,
           threadId: thread.threadId,
@@ -112,11 +112,6 @@ const handlers = {
           actions,
         })
         .pipe(Effect.mapError(toFailure));
-      return {
-        htmlRender: reference,
-        message:
-          "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
-      };
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof HtmlToolkit.tools>;

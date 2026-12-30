@@ -1,4 +1,8 @@
-import { HTML_CARD_DISABLED_MESSAGE, isHtmlCardActionsEnabled } from "./cardActions.ts";
+import {
+  HTML_CARD_DISABLED_MESSAGE,
+  htmlRenderMessage,
+  isHtmlCardActionsEnabled,
+} from "./cardActions.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -254,7 +258,7 @@ export class HtmlRender extends Context.Service<
         readonly localImages: boolean;
       },
     ) => Effect.Effect<
-      HtmlRenderReference,
+      { readonly htmlRender: HtmlRenderReference; readonly message: string },
       | HtmlRenderFileError
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
@@ -737,6 +741,67 @@ const make = Effect.gen(function* () {
     return inlined.html;
   });
 
+  const pagePath = (attachmentId: string) =>
+    resolveAttachmentRelativePath({
+      attachmentsDir: config.attachmentsDir,
+      relativePath: `${attachmentId}.html`,
+    });
+
+  const previousAnswer = Effect.fn("HtmlRender.previousAnswer")(function* (
+    threadId: ThreadId,
+    html: string,
+    actions: ReadonlyArray<string>,
+  ) {
+    const answers = yield* sql<{
+      attachmentId: string;
+      messageId: string;
+      label: string;
+      answeredAt: string;
+    }>`
+      SELECT answer.attachment_id AS attachmentId, answer.message_id AS messageId,
+        answer.label, answer.answered_at AS answeredAt
+      FROM orchestration_v2_html_card_answers answer
+      JOIN orchestration_v2_html_card_offers offer
+        ON offer.attachment_id = answer.attachment_id AND offer.thread_id = answer.thread_id
+      WHERE answer.thread_id = ${threadId}
+        AND json_array_length(offer.actions_json) = ${actions.length}
+        AND ${sql.and(
+          actions.map(
+            (label, index) => sql`json_extract(offer.actions_json, ${`$[${index}]`}) = ${label}`,
+          ),
+        )}
+      ORDER BY answer.answered_at DESC, answer.rowid DESC
+    `;
+    if (answers.length === 0) return undefined;
+    const size = BigInt(Buffer.byteLength(html));
+    for (const answer of answers) {
+      const filePath = pagePath(answer.attachmentId);
+      if (filePath === null) continue;
+      const info = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => undefined));
+      if (info?.type !== "File" || info.size !== size) continue;
+      const saved = yield* fileSystem
+        .readFileString(filePath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (saved !== html) continue;
+      // A tap can be the running turn's own prompt (already delivered) or a steer still
+      // awaiting the provider's receipt. Unread steers become queued runs if that turn fails.
+      const [state] = yield* sql<{ waiting: number }>`
+        SELECT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing', 'starting')
+            AND json_extract(payload_json, '$.userMessageId') = ${answer.messageId}
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'user_message' AND status = 'pending'
+            AND json_extract(payload_json, '$.messageId') = ${answer.messageId}
+            AND json_extract(payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
+        ) AS waiting
+      `;
+      return { label: answer.label, answeredAt: answer.answeredAt, waiting: state?.waiting === 1 };
+    }
+    return undefined;
+  });
+
   const publish = Effect.fn("HtmlRender.publish")(function* (
     input: HtmlRenderSource & {
       readonly threadId: ThreadId;
@@ -757,13 +822,7 @@ const make = Effect.gen(function* () {
     const html = yield* prepare(source, input.localImages);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
-    const filePath =
-      attachmentId === null
-        ? null
-        : resolveAttachmentRelativePath({
-            attachmentsDir: config.attachmentsDir,
-            relativePath: `${attachmentId}.html`,
-          });
+    const filePath = attachmentId === null ? null : pagePath(attachmentId);
     if (attachmentId === null || filePath === null) {
       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
     }
@@ -774,7 +833,14 @@ const make = Effect.gen(function* () {
       height: clampHtmlRenderHeight(input.height),
       ...(measured === undefined ? {} : { heights: measured.heights }),
     };
-    if (actions !== undefined) {
+    const previous =
+      actions === undefined
+        ? undefined
+        : yield* previousAnswer(input.threadId, html, actions).pipe(
+            Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+          );
+    const offered = previous?.waiting ? undefined : actions;
+    if (offered !== undefined) {
       if (!measured || measured.phone.some((sample) => sample === undefined)) {
         return yield* new HtmlRenderActionsError({
           message:
@@ -810,12 +876,12 @@ const make = Effect.gen(function* () {
           : Effect.void,
       ),
       Effect.tap(() =>
-        actions === undefined
+        offered === undefined
           ? Effect.void
           : Effect.gen(function* () {
               const cardRef = parseAttachmentUuid(attachmentId)!.slice(0, 8);
               const createdAt = DateTime.formatIso(yield* DateTime.now);
-              const actionsJson = yield* encodeActions(actions).pipe(
+              const actionsJson = yield* encodeActions(offered).pipe(
                 Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
               );
               yield* sql`INSERT INTO orchestration_v2_html_card_offers
@@ -837,12 +903,12 @@ const make = Effect.gen(function* () {
           reference,
         ),
       ),
-      Effect.as(reference),
+      Effect.as({ htmlRender: reference, message: htmlRenderMessage(previous) }),
       // An interrupted publish must leave neither an attachment nor a recoverable reference.
       Effect.onError(() =>
         Effect.all(
           [
-            actions === undefined
+            offered === undefined
               ? Effect.void
               : sql`DELETE FROM orchestration_v2_html_card_offers WHERE attachment_id = ${attachmentId} AND thread_id = ${input.threadId}`.pipe(
                   Effect.ignore,
