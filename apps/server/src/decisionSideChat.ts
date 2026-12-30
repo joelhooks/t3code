@@ -726,33 +726,73 @@ function editWords(text: string) {
 
 const cardField = /\b(?:title|headline|status(?:summary)?|summary|why|reason|rationale|facts?)\b/u;
 const optionAction =
-  /\b(?:drop|remove|delete|clear|rename|reword|shorten|change|replace|update|edit|fix|add|get rid of|everything but|anything (?:except|but))\b/u;
+  /\b(?:drop|remove|delete|clear|rename|reword|shorten|change|replace|update|edit|fix|add|get rid of|everything (?:but|except)|anything (?:except|but|other than))\b/gu;
+const positionMarkers = new Set(["option", "choice", "number", "one"]);
 
 function startsWithName(words: string, value: string) {
   const name = optionText(value);
   return words === name || words.startsWith(name + " ");
 }
 
+function multiWordLabelSpans(words: string, item: DecisionInboxItem) {
+  const spans: Array<readonly [number, number]> = [];
+  for (const { options } of item.choices) {
+    for (const { label } of options) {
+      const name = optionText(label);
+      if (!name.includes(" ")) continue;
+      let from = 0;
+      while (from <= words.length - name.length) {
+        const at = words.indexOf(name, from);
+        if (at < 0) break;
+        const end = at + name.length;
+        const leftOk = at === 0 || words[at - 1] === " ";
+        const rightOk = end === words.length || words[end] === " ";
+        if (leftOk && rightOk) spans.push([at, end]);
+        from = at + 1;
+      }
+    }
+  }
+  return spans;
+}
+
+function mentionsOptionPosition(index: number, words: readonly string[]) {
+  return words.some((word, position) => {
+    const isPos =
+      word === ordinals[index] ||
+      word === numbers[index] ||
+      word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1);
+    if (!isPos) return false;
+    return (
+      position === words.length - 1 ||
+      positionMarkers.has(words[position - 1] ?? "") ||
+      positionMarkers.has(words[position + 1] ?? "")
+    );
+  });
+}
+
 function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
   const words = optionText(text).replace(politeLead, "").replace(selectionLead, "");
   if (/^(?:undo|take back|revert|restore|put .+ back)\b/u.test(words)) return true;
-  // In "Remove legacy now", the verb belongs to the label.
-  if (
-    removeVerb.test(words) &&
-    item.choices.some(({ options }) => options.some(({ label }) => startsWithName(words, label)))
-  )
-    return false;
+  const labelSpans = multiWordLabelSpans(words, item);
+  const insideLabel = (start: number, end: number) =>
+    labelSpans.some(([from, to]) => start >= from && end <= to);
 
-  const action = optionAction.exec(words);
-  if (action) {
-    const target = words.slice(action.index + action[0].length).trim();
-    const direct = target.replace(/^(?:the )?(?:(?:option|choice) )?/u, "");
+  for (const action of words.matchAll(optionAction)) {
+    const start = action.index ?? 0;
+    const end = start + action[0].length;
+    // Ignore verbs that belong to a multi-word option label in this clause.
+    if (insideLabel(start, end)) continue;
+    const target = words.slice(end).trim();
+    const direct = (
+      action[0] === "clear" ? target.replace(/^(?:out|off|away) /u, "") : target
+    ).replace(/^(?:the )?(?:(?:option|choice) )?/u, "");
     const terms = action[0] === "clear" ? tokens(direct).slice(0, 1) : tokens(target);
     if (
       item.choices.some((choice) =>
         choice.options.some(
           (option, index) =>
-            mentionsOption(choice, index, terms, item.choices.length === 1) ||
+            mentionsOption(choice, index, terms, false) ||
+            (item.choices.length === 1 && mentionsOptionPosition(index, terms)) ||
             startsWithName(direct, option.label) ||
             startsWithName(direct, option.id),
         ),
@@ -761,7 +801,7 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
       return true;
   }
   const verb = editVerb.exec(words)?.[0];
-  if (!verb) return false;
+  if (!verb || insideLabel(0, verb.length)) return false;
   const { subject } = editSubject(words.slice(verb.length).trim());
   return (
     cardField.test(subject) ||
@@ -771,20 +811,50 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
 }
 
 function explicitEdit(words: string) {
+  const cleaned = words
+    .replace(/\b(?:your|their|its|the desk'?s) edits?\b/gu, "")
+    .replace(/\b(?:change|changed) my (?:mind|choice|answer|vote|pick)\b/gu, "");
   return (
-    /\b(?:edits?|edited|dropping|removals?)\b/u.test(words) ||
+    /\b(?:edits?|edited|dropping|removals?)\b/u.test(cleaned) ||
     /\b(?:title|headline|status(?:summary)?|summary|why|reason|rationale|facts?) changes?\b/u.test(
-      words,
+      cleaned,
     ) ||
-    (/\b(?:options?|choices?)\b/u.test(words) &&
+    (/\b(?:options?|choices?)\b/u.test(cleaned) &&
       /\b(?:put .+ back|restore[ds]?|drop(?:ped)?|changes?|changed|remove[ds]?|rename[ds]?|reword(?:ed)?|add(?:ed)?)\b/u.test(
-        words,
+        cleaned,
       ))
   );
 }
 
+const selfEditAction =
+  /\bi (?:edited|renamed|rewrote|shortened|tightened|dropped|removed|cleared)\b/u;
+const selfFieldEdit = /\bi (?:changed|updated|fixed|set|added)\b/u;
+const shortFillerClause =
+  /^(?:sorry|oops|wait|actually|please|hmm|uh|well|ok|okay|yes|yeah|no|never mind|nvm)$/u;
+
+function neighborNamesEdit(clause: string) {
+  if (explicitEdit(clause)) return true;
+  const cleaned = clause.replace(
+    /\bi (?:changed|change) my (?:mind|choice|answer|vote|pick)\b/gu,
+    "",
+  );
+  return selfEditAction.test(cleaned) || (selfFieldEdit.test(cleaned) && cardField.test(cleaned));
+}
+
+function adjacentPart(
+  parts: ReadonlyArray<{ readonly part: string }>,
+  index: number,
+  step: -1 | 1,
+) {
+  for (let i = index + step; i >= 0 && i < parts.length; i += step) {
+    const part = parts[i]!.part;
+    if (!shortFillerClause.test(part)) return part;
+  }
+  return "";
+}
+
 const undoAction =
-  /\b(?:undo|take (?:it |that |this )?back|revert|restore|put .+ back|(?:cancel|change) my answer)\b/u;
+  /\b(?:undo|take (?:(?:it|that|this|(?:my |the |that |this )?(?:answer|pick|vote|choice)) )?back|revert|restore|put .+ back|(?:cancel|change) my (?:answer|pick|vote|choice))\b/u;
 
 export function namesSideChatEdit(text: string, bareUndoIsAmbiguous: boolean) {
   const words = editWords(text);
@@ -805,7 +875,8 @@ export function namesSideChatEdit(text: string, bareUndoIsAmbiguous: boolean) {
     foundUndo = true;
     const directive = part.slice(start).split(/\s+(?:because|since|as)\s+/u, 1)[0]!;
     if (
-      /^(?:undo|take back|revert|change|cancel) (?:my |the |that |this )?(?:answer|pick|vote)\b(?! (?:changes?|edits?|removals?)\b)/u.test(
+      !explicitEdit(directive) &&
+      /^(?:(?:undo|take back|revert|change|cancel) (?:my |the |that |this )?(?:answer|pick|vote|choice)|take (?:my |the |that |this )?(?:answer|pick|vote|choice) back)\b/u.test(
         directive,
       )
     )
@@ -813,7 +884,10 @@ export function namesSideChatEdit(text: string, bareUndoIsAmbiguous: boolean) {
     if (
       /^(?:(?:undo|revert|take back) (?:it|that|this)|take (?:it|that|this) back)$/u.test(directive)
     ) {
-      if (explicitEdit(parts[index - 1]?.part ?? "") || explicitEdit(parts[index + 1]?.part ?? ""))
+      if (
+        neighborNamesEdit(adjacentPart(parts, index, -1)) ||
+        neighborNamesEdit(adjacentPart(parts, index, 1))
+      )
         return true;
       continue;
     }

@@ -1135,6 +1135,9 @@ describe("decisionSideChat MCP toolkit", () => {
             ["drop Hold 👍", "hold"],
             ["drop Hold today", "hold"],
             ["clear Hold from the card", "hold"],
+            ["clear out Hold", "hold"],
+            ["everything except Renew", "renew"],
+            ["anything other than Renew", "renew"],
             ["delete the Hold option", "hold"],
             ["shorten Hold", "hold"],
             ["drop the Hold option", "hold"],
@@ -1149,6 +1152,31 @@ describe("decisionSideChat MCP toolkit", () => {
           ] as const) {
             expect((yield* pickOnCard(store, card, words, { choice })).isError, words).toBe(true);
           }
+          // Single-word verb option labels like "Drop" or "Remove" must not exempt dropping another option.
+          const verbLabelCard = {
+            ...card,
+            choices: [
+              { value: "drop", label: "Drop" },
+              { value: "hold", label: "Hold" },
+              { value: "renew", label: "Renew" },
+            ],
+          };
+          expect(
+            (yield* pickOnCard(store, verbLabelCard, "drop Hold", { choice: "hold" })).isError,
+          ).toBe(true);
+          const removeLabelCard = {
+            ...card,
+            choices: [
+              { value: "remove", label: "Remove" },
+              { value: "keep", label: "Keep" },
+              { value: "archive", label: "Archive" },
+            ],
+          };
+          expect(
+            (yield* pickOnCard(store, removeLabelCard, "remove the Archive option", {
+              choice: "archive",
+            })).isError,
+          ).toBe(true);
           expect(store.submissions).toEqual([]);
         }).pipe(Effect.provide(chatServer(store)));
       }),
@@ -1194,6 +1222,18 @@ describe("decisionSideChat MCP toolkit", () => {
           }
           for (const [label, words] of [
             ["Update now", "yes, update now"],
+            ["Update docs", "Update docs, they're stale"],
+            ["Update docs", "Update docs now"],
+            ["Update docs", "yeah, Update docs"],
+            ["Change vendor", "Change vendor, they are slow"],
+            ["Add seats", "Add seats and tell Kim"],
+            ["Fix the bug", "Fix the bug now"],
+            ["Clear the queue", "let's go with Clear the queue"],
+            ["Drop support", "let's drop support"],
+            ["Remove legacy", "let's go with Remove legacy"],
+            ["Remove legacy", "I pick Remove legacy"],
+            ["Remove legacy", "yeah Remove legacy"],
+            ["Approve change to pricing", "Approve change to pricing"],
             ["Remove legacy", "Remove legacy, it's dead code"],
             ["Remove legacy", "Remove legacy now"],
             ["Remove legacy", "sure, Remove legacy"],
@@ -1222,6 +1262,8 @@ describe("decisionSideChat MCP toolkit", () => {
           for (const words of [
             "make it Renew",
             "go with Renew and update the team",
+            "Renew, add 1 seat",
+            "Renew and update the first page",
             "Clear win for Renew",
           ]) {
             expect(
@@ -1271,6 +1313,11 @@ describe("decisionSideChat MCP toolkit", () => {
             "my edit was wrong. Undo it",
             "the title change, undo that",
             "I edited the title, undo it",
+            "I changed the title, undo that",
+            "I updated the status, undo that",
+            "the title edit was wrong, sorry, undo it",
+            "I dropped Hold, undo that",
+            "I changed the title, take it back",
             "undo that, I meant the status change",
             "undo that, the status change",
             "undo this, my last edit",
@@ -1322,6 +1369,12 @@ describe("decisionSideChat MCP toolkit", () => {
             "undo the choice I picked",
             "undo that, I mean option B",
             "take that back, the status changed",
+            "take that back, I want to change my choice",
+            "undo that, I changed my mind about the option",
+            "undo that, your edit confused me",
+            "change my vote to option B",
+            "take my answer back, the title is wrong",
+            "cancel my vote, the status is wrong",
             "cancel my answer, the status is wrong",
             "change my answer to option B",
             "take this back, here's why: I misread a fact",
