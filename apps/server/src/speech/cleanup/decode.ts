@@ -30,7 +30,7 @@ export type Logits = {
   readonly span: ArrayLike<number>;
 };
 
-const actionOf = (state: number): Action =>
+export const actionOf = (state: number): Action =>
   state === 0
     ? "keep"
     : state <= 2

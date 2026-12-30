@@ -1,4 +1,4 @@
-import { isCjk } from "./atoms.ts";
+import { DASHES, isCjk } from "./atoms.ts";
 import { bareCase, norm, number } from "./itn.ts";
 import {
   chars,
@@ -338,10 +338,10 @@ function clauseFinalActually(
 
 function pairedReplacementAllows(
   words: ReadonlyArray<string>,
-  start: number,
   end: number,
   i: number,
   terms: ProtectedTerms,
+  hasCue: boolean,
 ): boolean {
   if (end >= words.length) return false;
   const word = words[i]!;
@@ -351,10 +351,8 @@ function pairedReplacementAllows(
   if (isNegation(bareWord)) {
     const cueNo =
       bareWord === "no" &&
-      !["what", "why", "how", "where", "who", "when"].includes(rightBare) &&
-      words
-        .slice(start, end)
-        .some((w) => ["wait", "sorry", "mean", "meant", "instead", "rather"].includes(norm(w)));
+      hasCue &&
+      !["what", "why", "how", "where", "who", "when"].includes(rightBare);
     if (!cueNo && !isNegation(rightBare)) return false;
   }
   if (chars(word).some(isNumeric) && !chars(right).some(isNumeric) && number([right]) === undefined)
@@ -510,6 +508,176 @@ function negatedWords(words: ReadonlyArray<string>): boolean[] {
 
 const opensOrHoldsQuote = (word: string) => containsAny(word, '"“”`') || startsWithAny(word, "'‘");
 
+// A correction near a negation can reverse an instruction even if the negation survives.
+// Only hesitation and stutter may go in that sentence and the next.
+const wordSet = (words: string) => new Set(words.split(/\s+/));
+const noWords = wordSet(
+  `no nope nah not never none nothing nobody nowhere neither nor cannot without
+   unless except instead rather hardly barely rarely against quit quits quitting
+   dont doesnt didnt cant wont isnt arent wasnt werent shouldnt couldnt wouldnt
+   mustnt neednt hasnt havent hadnt`,
+);
+const noVerbs = "stop avoid refus skip forbid prevent refrain prohibit disallow".split(" ");
+const noCues = wordSet("no nope nah");
+const cueWords = wordSet("wait sorry actually scratch that i mean hold on no rather make");
+const abbreviations = wordSet("mr mrs ms dr st vs etc prof jr sr inc ltd approx dept");
+const hesitations = wordSet("um umm uh uhh uhm er erm hm hmm mm mhm ah");
+const openers = wordSet("so okay ok well alright yeah");
+const unfinished = wordSet(
+  `a an the my your our their his its and or but if because i we they he she
+   to of is are was were`,
+);
+
+// "Add, address" starts with a whole word, unlike "ren, rename".
+const shortWords = wordSet(
+  `act add aim app art ask bad ban bar bed bet bid big bit box bug bus buy bye can cap car
+   cat cut dad day dig do doc dog dry eat end eye far fit fix fly for fun gap gas get go hit
+   hot how hub in ice it job jog key kid kit lab law lay leg let lie log lot low man map may
+   me men mix mod mom mop net new now off old on one or out own pad pan par pay pen per pet
+   pin pop pot pro pub put ran raw red rip rob row rub run saw say sea see set sit six sky so
+   sub sum sun tag tap tax tea ten tie tip toe ton too top toy try two up use van vet war wax
+   way web wet win yes zip`,
+);
+
+function saysNo(plain: ReadonlyArray<string>, i: number) {
+  const word = plain[i]!;
+  return (
+    noWords.has(word) ||
+    word.endsWith("n't") ||
+    noVerbs.some((stem) => word.startsWith(stem)) ||
+    (word === "hold" && plain[i + 1] === "off")
+  );
+}
+
+const endsInMark = (word: string) => endsWithAny(word, ",.;:!?…" + DASHES);
+
+function endsSentence(word: string) {
+  const bare = trimEndChars(word, "\"')]}”’");
+  if (!bare.endsWith(".")) return endsWithAny(bare, "?!");
+  const stem = bare.slice(0, -1).toLowerCase();
+  return !stem.includes(".") && chars(stem).length >= 2 && !abbreviations.has(stem);
+}
+
+function nearNo(
+  words: ReadonlyArray<string>,
+  plain: ReadonlyArray<string>,
+  actions: ReadonlyArray<Action>,
+) {
+  let first = 0;
+  let sentence = 0;
+  const sentences = words.map((word, i) => {
+    const current = sentence;
+    // A lone "Sorry." must not put the replacement out of reach.
+    if (i > first && endsSentence(word)) {
+      sentence += 1;
+      first = i + 1;
+    }
+    return current;
+  });
+
+  const guarded = new Set<number>();
+  // Scan backwards so every "no" can check the remaining cue words in constant time.
+  let cueBeforeReplacement = false;
+  for (let i = words.length - 1; i >= 0; i -= 1) {
+    const deleted = actions[i] !== "keep";
+    const word = plain[i]!;
+    const cue =
+      deleted &&
+      cueBeforeReplacement &&
+      noCues.has(word) &&
+      i > 0 &&
+      (endsInMark(words[i]!) || endsInMark(words[i - 1]!));
+    if (!cue && saysNo(plain, i)) {
+      guarded.add(sentences[i]!);
+      guarded.add(sentences[i]! + 1);
+    }
+    cueBeforeReplacement =
+      !deleted || (cueBeforeReplacement && (words[i] === "" || cueWords.has(word)));
+  }
+  return sentences.map((id) => guarded.has(id));
+}
+
+function isStutter(
+  words: ReadonlyArray<string>,
+  plain: ReadonlyArray<string>,
+  cut: ReadonlyArray<number>,
+  end: number,
+) {
+  if (end + cut.length > words.length || cut.some((i) => endsSentence(words[i]!))) return false;
+  const said = cut.map((i) => plain[i]!);
+  if (!said.slice(0, -1).every((word, i) => word === plain[end + i])) return false;
+  const last = said.at(-1);
+  if (!last) return false;
+  const again = plain[end + cut.length - 1]!;
+  if (last !== again)
+    return chars(last).length <= 3 && again.startsWith(last) && !shortWords.has(last);
+  return unfinished.has(last) || said.some((word) => word === "not" || word.endsWith("n't"));
+}
+
+function keepNearNo(words: ReadonlyArray<string>, actions: Action[]) {
+  if (actions.every((action) => action === "keep")) return 0;
+  const plain = words.map(apostrophe);
+  const guarded = nearNo(words, plain, actions);
+  let restored = 0;
+  let start = 0;
+  while (start < actions.length) {
+    if (actions[start] === "keep") {
+      start += 1;
+      continue;
+    }
+    const cut: number[] = [];
+    let end = start;
+    while (end < actions.length && actions[end] !== "keep") {
+      const i = end;
+      end += 1;
+      const word = plain[i]!;
+      if (hesitations.has(word) || (actions[i] === "opener" && openers.has(word))) continue;
+      // "It's not, like, ready" versus "I don't like it".
+      if (
+        actions[i] === "filler" &&
+        word === "like" &&
+        i > 0 &&
+        endsInMark(words[i - 1]!) &&
+        endsInMark(words[i]!)
+      )
+        continue;
+      cut.push(i);
+    }
+    if (cut.some((i) => guarded[i]) && !isStutter(words, plain, cut, end)) {
+      for (const i of cut) actions[i] = "keep";
+      restored += cut.length;
+    }
+    start = end;
+  }
+  return restored;
+}
+
+// Z-algorithm over the kept prefix, a nonmatching separator, then the cut. A long
+// stutter would otherwise compare the same words again at every possible split.
+function repeatLengths(
+  words: ReadonlyArray<string>,
+  actions: ReadonlyArray<Action>,
+  start: number,
+  end: number,
+) {
+  let kept = 0;
+  while (kept < end - start && actions[end + kept] === "keep") kept += 1;
+  const sequence = [...words.slice(end, end + kept), "", ...words.slice(start, end)];
+  const lengths = Array<number>(sequence.length).fill(0);
+  let left = 0;
+  let right = 0;
+  for (let i = 1; i < sequence.length; i += 1) {
+    let n = i < right ? Math.min(right - i, lengths[i - left]!) : 0;
+    while (i + n < sequence.length && sameWord(sequence[n]!, sequence[i + n]!)) n += 1;
+    lengths[i] = n;
+    if (i + n > right) {
+      left = i;
+      right = i + n;
+    }
+  }
+  return lengths.slice(kept + 1);
+}
+
 /** Positions in `start..end` covered by a stacked or suffix exact repeat of `words[end..]`. */
 function repeatedMask(
   words: ReadonlyArray<string>,
@@ -518,41 +686,32 @@ function repeatedMask(
   end: number,
 ): boolean[] {
   const len = end - start;
-  const validTail = Array.from({ length: len + 1 }, () => false);
-  const stepEnd: Array<{ next: number; repeated: boolean } | undefined> = Array.from(
-    { length: len },
-    () => undefined,
-  );
-  validTail[len] = true;
-  for (let off = len - 1; off >= 0; off -= 1) {
-    const idx = start + off;
-    if (actions[idx] === "filler" && validTail[off + 1]) {
-      validTail[off] = true;
-      stepEnd[off] = { next: off + 1, repeated: false };
+  const lengths = repeatLengths(words, actions, start, end);
+  // A valid suffix consists of fillers and repeats. The nearest valid suffix tells
+  // us whether any split works. On replay, prefer a filler, then the longest repeat.
+  const next = Array<number>(len + 2);
+  next[len] = len;
+  next[len + 1] = len + 1;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    const filler = actions[start + i] === "filler" && next[i + 1] === i + 1;
+    const min = ["no", "not", "never"].includes(norm(words[start + i]!)) ? 2 : 1;
+    const repeat = next[i + min]! <= i + lengths[i]!;
+    next[i] = filler || repeat ? i : next[i + 1]!;
+  }
+  const previous = Array<number>(len + 1);
+  for (let i = next[0]!; i <= len; i += 1) {
+    previous[i] = next[i] === i ? i : previous[i - 1]!;
+  }
+  const mask = Array<boolean>(len).fill(false);
+  let i = next[0]!;
+  while (i < len) {
+    if (actions[start + i] === "filler" && next[i + 1] === i + 1) {
+      i += 1;
       continue;
     }
-    for (let nextOff = len; nextOff > off; nextOff -= 1) {
-      if (!validTail[nextOff]) continue;
-      const n = nextOff - off;
-      if (
-        end + n <= words.length &&
-        actions.slice(end, end + n).every((a) => a === "keep") &&
-        sameWords(words.slice(idx, start + nextOff), words.slice(end, end + n)) &&
-        !(n === 1 && ["no", "not", "never"].includes(norm(words[idx]!)))
-      ) {
-        validTail[off] = true;
-        stepEnd[off] = { next: nextOff, repeated: true };
-        break;
-      }
-    }
-  }
-  const mask = Array.from({ length: len }, () => false);
-  let cur = validTail.findIndex((valid, off) => valid && off < len);
-  while (cur >= 0 && cur < len) {
-    const step = stepEnd[cur];
-    if (!step) break;
-    if (step.repeated) mask.fill(true, cur, step.next);
-    cur = step.next;
+    const split = previous[i + lengths[i]!]!;
+    mask.fill(true, i, split);
+    i = split;
   }
   return mask;
 }
@@ -569,9 +728,11 @@ export function enforce(
   states: number[],
   terms: ProtectedTerms,
 ): number {
-  let restored = 0;
+  let restored = keepNearNo(words, actions);
   let quoted: boolean | undefined;
   let negated: boolean[] | undefined;
+  let prevKept = -1;
+  let scanned = 0;
   let start = 0;
   while (start < actions.length) {
     if (actions[start] === "keep") {
@@ -602,8 +763,9 @@ export function enforce(
       start = value.from;
       end = value.to;
     }
-    let prevKept = start - 1;
-    while (prevKept >= 0 && actions[prevKept] !== "keep") prevKept -= 1;
+    for (; scanned < start; scanned += 1) {
+      if (actions[scanned] === "keep") prevKept = scanned;
+    }
     if (prevKept >= 0 && !endsTerminal(words[prevKept]!)) {
       let termIdx = start;
       while (termIdx < end && !endsTerminal(words[termIdx]!)) termIdx += 1;
@@ -625,23 +787,29 @@ export function enforce(
     }
     const spanPaired =
       start === 0 || states[start - 1]! < CORRECTION_START || actions[start - 1] !== "keep";
-    const repeated = repeatedMask(words, actions, start, end);
+    const cue = words
+      .slice(start, end)
+      .findIndex((word) =>
+        ["wait", "sorry", "mean", "meant", "instead", "rather"].includes(norm(word)),
+      );
+    let repeated: boolean[] | undefined;
     let veto =
       clauseFinalActually(words, actions, start, end) || clauseBoundaryRepeat(words, start, end);
     for (let i = start; i < end && !veto; i += 1) {
       veto =
         ((quotative(words, i) || grammaticalVerbLike(words, i)) && actions[i] !== "keep") ||
         idiomaticLaLa(words, i) ||
-        (!repeated[i - start] &&
-          isProtected(words[i]!, terms) &&
+        (isProtected(words[i]!, terms) &&
+          !(repeated ??= repeatedMask(words, actions, start, end))[i - start] &&
           !(
             spanPaired &&
             states[i]! >= CORRECTION_START &&
             (i === correctingNo ||
               // The label repeated after the cue survives before the value.
               i >= cueEnd ||
-              pairedReplacementAllows(words, start, end, i, terms) ||
-              (cueEnd < end && pairedReplacementAllows(words, start, cueEnd, i, terms)))
+              pairedReplacementAllows(words, end, i, terms, cue >= 0) ||
+              (cueEnd < end &&
+                pairedReplacementAllows(words, cueEnd, i, terms, cue >= 0 && start + cue < cueEnd)))
           ));
     }
     if (veto) {

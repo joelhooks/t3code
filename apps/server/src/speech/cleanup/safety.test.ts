@@ -1,11 +1,13 @@
 import { expect, it } from "vite-plus/test";
 
+import { WIDTHS } from "./config.ts";
+import { actionOf } from "./decode.ts";
 import { enforce, ProtectedTerms } from "./safety.ts";
 
 // Replays the tagger's states, so CI needs no model download.
 function survivors(text: string, states: ReadonlyArray<number>, terms: string[] = []) {
   const words = text.split(" ");
-  const actions = states.map((state) => (state === 0 ? "keep" : "correction"));
+  const actions = states.map(actionOf);
   enforce(words, actions, [...states], new ProtectedTerms(terms));
   return words.filter((_, i) => actions[i] === "keep").join(" ");
 }
@@ -47,4 +49,109 @@ it("replaces a corrected value next to a custom word", () => {
   expect(survivors(text, states, ["model"])).toBe("Use model beta.");
   expect(survivors(text, states, ["model", "alpha"])).toBe("Use model beta.");
   expect(survivors(text, states, ["alpha"])).toBe(text);
+});
+
+it.each<[text: string, states: number[], expected?: string]>([
+  ["Don't merge it, sorry, close it.", [0, 11, 12, 13, 0, 0]],
+  ["Don’t merge it, sorry, close it.", [0, 11, 12, 13, 0, 0]],
+  ["don't merge it sorry close it", [0, 11, 12, 13, 0, 0]],
+  ["I don't want to use Python, sorry, use Rust.", [0, 0, 0, 0, 0, 11, 12, 13, 0]],
+  ["Don't deploy today, sorry, deploy tomorrow.", [0, 0, 11, 13, 0, 0]],
+  ["Never delete the branch, sorry, archive the branch.", [0, 11, 12, 12, 13, 0, 0, 0]],
+  ["Don't call Sam, sorry, Priya.", [0, 0, 11, 13, 0]],
+  ["Don't call Sam, sorry. Close the ticket.", [0, 0, 11, 13, 0, 0, 0]],
+  ["Don't email Sam, sorry, Slack him.", [0, 0, 11, 13, 0, 0]],
+  ["Not Monday, sorry, Tuesday.", [0, 11, 13, 0]],
+  ["Don't merge it, I mean close it.", [0, 0, 0, 4, 6, 0, 0]],
+  ["Please don't push to main, no wait, push to staging.", [0, 11, 12, 12, 12, 12, 13, 0, 0, 0]],
+  ["Don't merge it, sorry, close it and don't tell Sam.", [11, 12, 12, 13, 0, 0, 0, 0, 0, 0]],
+  ["Don't lint, build, or deploy it, sorry, test it.", [0, 0, 0, 0, 11, 12, 13, 0, 0]],
+  ["Refuse to merge it, sorry, close it.", [0, 0, 11, 12, 13, 0, 0]],
+  ["Hold off on merging it, sorry, close it.", [0, 0, 0, 11, 12, 13, 0, 0]],
+  ["Deploy to prod, actually don't, deploy to staging.", [0, 11, 12, 13, 0, 0, 0, 0]],
+  ["Merge it, sorry, don't merge it.", [11, 12, 13, 0, 0, 0]],
+  ["Don't merge it, merge it now.", [0, 8, 10, 0, 0, 0]],
+  ["That's why. Don't push to main, sorry, push to staging.", [0, 0, 0, 11, 12, 12, 13, 0, 0, 0]],
+  ["Don't do this: push to main, sorry, push to staging.", [0, 0, 0, 11, 12, 12, 13, 0, 0, 0]],
+  ["Don't ask Dr. Smith to merge it, sorry, close it.", [0, 0, 0, 0, 0, 11, 12, 13, 0, 0]],
+  ["Don't wait until 5 p.m. to merge it, sorry, close it.", [0, 0, 0, 0, 0, 0, 11, 12, 13, 0, 0]],
+  ["Don't let Codex, the agent, merge it, sorry, close it.", [0, 0, 0, 0, 0, 11, 12, 13, 0, 0]],
+  [
+    "Under no circumstances, push to main, sorry, push to staging.",
+    [0, 0, 0, 11, 12, 12, 13, 0, 0, 0],
+  ],
+  ["Under no circumstances, push to main.", [11, 11, 0, 0, 0, 0]],
+  ["It's not ready. Merge it, sorry, close it.", [0, 0, 0, 11, 12, 13, 0, 0]],
+  ["Don't add, address it first.", [0, 7, 0, 0, 0]],
+  ["Don't go, google it.", [0, 7, 0, 0]],
+  ["Don't touch the log, login page.", [0, 0, 0, 7, 0, 0]],
+  ["I don't like it.", [0, 0, 3, 0]],
+  [
+    "Don't, uh, merge it, sorry, close it.",
+    [0, 3, 11, 12, 13, 0, 0],
+    "Don't, merge it, sorry, close it.",
+  ],
+  ["Don't um push to main.", [0, 3, 0, 0, 0], "Don't push to main."],
+  ["So, um, don't merge it.", [1, 3, 0, 0, 0], "don't merge it."],
+  ["It's not, like, ready.", [0, 0, 3, 0], "It's not, ready."],
+  ["Don't open the, open the file.", [0, 8, 10, 0, 0, 0], "Don't open the file."],
+  ["I can't ren, rename the meeting.", [0, 0, 7, 0, 0, 0], "I can't rename the meeting."],
+  [
+    "I'm not sure if you b, if you bring it.",
+    [0, 0, 0, 8, 9, 10, 0, 0, 0, 0],
+    "I'm not sure if you bring it.",
+  ],
+  ["I didn't, I didn't see it.", [8, 10, 0, 0, 0, 0], "I didn't see it."],
+  ["We don't need the, the second one.", [0, 0, 0, 7, 0, 0, 0], "We don't need the second one."],
+  ["Merge it, sorry, close it.", [11, 12, 13, 0, 0], "close it."],
+  ["Meet at three, no, four.", [0, 0, 11, 13, 0], "Meet at four."],
+  ["Meet at three, no wait, four.", [0, 0, 11, 12, 13, 0], "Meet at four."],
+  ["Send it to Mark, sorry, to Alex.", [0, 0, 11, 12, 13, 0, 0], "Send it to Alex."],
+  [
+    "It's quite late, meet at three, sorry, four.",
+    [0, 0, 0, 0, 0, 11, 13, 0],
+    "It's quite late, meet at four.",
+  ],
+  [
+    "It's not ready. We can wait. Meet at three, sorry, four.",
+    [0, 0, 0, 0, 0, 0, 0, 0, 11, 13, 0],
+    "It's not ready. We can wait. Meet at four.",
+  ],
+])(
+  "keeps spoken corrections near a negation but allows hesitation and stutter: %s",
+  (text, states, expected) => {
+    expect(states).toHaveLength(text.split(" ").length);
+    expect(survivors(text, states)).toBe(expected ?? text);
+  },
+);
+
+it.each([
+  "Don't merge it, sorry, close it.",
+  "Please don't push to main, no wait, push to staging.",
+  "I don't think, you know, we should deploy it, sorry, roll it back.",
+  "Don't call Sam. Sorry. Close the ticket.",
+  "Don't add, address it first.",
+  "Don't go, google it.",
+  "Don't do this: push to main, sorry, push to staging.",
+  "Don't \u2014 ever \u2014 merge it, sorry, close it.",
+  "Don't... merge it, sorry, close it.",
+  "Don't ask Dr. Smith to merge it, sorry, close it.",
+  "Under no circumstances, push to main, sorry, push to staging.",
+  "Never force push, sorry, never rebase.",
+  "Deploy to prod, actually don't, deploy to staging.",
+  "Refuse to merge it, sorry, close it.",
+  "Ship it without testing it, sorry, test it first.",
+  "Merge it, sorry, don't merge it.",
+  "Don't merge it, sorry, close it, and don't tag Sam, sorry, tag Priya.",
+  "Not Monday, sorry, Tuesday.",
+])("keeps every word for any tagged deletion run: %s", (text) => {
+  const count = text.split(" ").length;
+  for (let start = 0; start < count; start += 1) {
+    for (let end = start + 1; end <= count; end += 1) {
+      for (let state = 1; state < WIDTHS[0]; state += 1) {
+        const states = Array<number>(count).fill(0).fill(state, start, end);
+        expect(survivors(text, states), `words [${start}, ${end}) as state ${state}`).toBe(text);
+      }
+    }
+  }
 });
