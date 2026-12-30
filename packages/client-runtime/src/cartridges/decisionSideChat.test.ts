@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
-import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as Schema from "effect/Schema";
 
@@ -35,6 +35,7 @@ import {
 } from "./decisionSideChat.ts";
 import { resolveUserMessagePresentation, withoutDecisionReferences } from "../userMessage.ts";
 
+const decodeItem = Schema.decodeSync(DecisionInboxItem);
 const decodeMessageContext = Schema.decodeUnknownSync(OrchestrationMessageContext);
 
 function makeItem(overrides: Partial<DecisionInboxItem> = {}): DecisionInboxItem {
@@ -115,12 +116,16 @@ describe("decisionSideChat", () => {
   });
 
   it("produces wire-compatible message context that expands for providers and stays hidden in UI", () => {
-    const item = makeItem({
-      guard: {
-        class: "money",
-        specifics: "Wire $1,200 to Vendor LLC acct 998877",
-      },
-    });
+    const version = { cardRevision: 0, contentDigest: "digest", contentChangedAt: 0 };
+    const item = decodeItem(
+      makeItem({
+        ...version,
+        guard: {
+          class: "money",
+          specifics: "Wire $1,200 to Vendor LLC acct 998877",
+        },
+      }),
+    );
     const payload = buildDecisionSideChatMessagePayload({
       text: "Why does this need annual billing instead of monthly?",
       item,
@@ -128,7 +133,17 @@ describe("decisionSideChat", () => {
 
     const decoded = decodeMessageContext(payload.context);
     expect(decoded.records).toHaveLength(1);
-    expect(decoded.records[0]?.kind).toBe("decision");
+    const record = decoded.records[0];
+    expect(record).toMatchObject({ kind: "decision", payload: version });
+    const legacyCardContext = Schema.is(
+      Schema.Struct({
+        itemId: Schema.NonEmptyString,
+        project: Schema.NonEmptyString,
+        title: Schema.NonEmptyString,
+        prompt: Schema.NonEmptyString,
+      }),
+    );
+    expect(record && "payload" in record && legacyCardContext(record.payload)).toBe(true);
 
     const projected = projectComposerContextForProvider({
       text: payload.text,
@@ -254,13 +269,16 @@ describe("decisionSideChat", () => {
       },
     });
     const payload = buildDecisionSideChatNotePayload(
-      item,
+      decodeItem(item),
       "  Check if we already negotiated a 20% discount last quarter.  ",
     );
 
     const decoded = decodeMessageContext(payload.context);
     expect(decoded.records).toHaveLength(1);
     expect(decoded.records[0]?.kind).toBe("decision");
+    for (const key of ["cardRevision", "contentDigest", "contentChangedAt"]) {
+      expect(payload.context.records[0]).not.toHaveProperty(["payload", key]);
+    }
 
     const visibleText = withoutDecisionReferences(payload.text, decoded);
     expect(visibleText).toBe("Check if we already negotiated a 20% discount last quarter.");

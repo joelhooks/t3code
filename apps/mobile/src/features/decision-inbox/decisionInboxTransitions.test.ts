@@ -9,6 +9,7 @@ import {
   findDecisionQueueItemById,
   resolveInlineDecision,
   initialDecisionAnswerDraft,
+  prepareDecisionAnswerRequest,
   resolveDecisionAction,
   resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
@@ -99,6 +100,48 @@ describe("decisionInboxTransitions", () => {
     expect(resolveDecisionAction(deferred, "answer", threadId)).toEqual({
       action: "answer",
       advance: false,
+    });
+  });
+
+  it("releases the accepted phone card on Undo and submits a new pick at the live revision", async () => {
+    const item = makeItem("release", {
+      cardRevision: 3,
+      choices: [
+        {
+          key: "ship",
+          label: "Release?",
+          suggest: "",
+          options: [
+            { id: "go", label: "Ship now", outcome: "" },
+            { id: "wait", label: "Wait", outcome: "" },
+          ],
+        },
+      ],
+    });
+    const key = decisionItemKey(item);
+    const accepted = pinAcceptedTransition(
+      environmentId,
+      resolveDecisionQueueSelection(buildDecisionInboxQueue([item]), key)!,
+    );
+    const restored = clearPinnedSelectionIfMatches(accepted, key);
+    const selection = resolveActiveDecisionSelection({
+      environmentId,
+      openItemKey: key,
+      queue: buildDecisionInboxQueue([{ ...item, cardRevision: 4 }]),
+      split: false,
+      submissions: {},
+      pinnedSelection: restored.pinnedSelection,
+    })!;
+    const draft = resolveDecisionAnswerDraft(selection.item, {
+      ...initialDecisionAnswerDraft(item),
+      values: { ship: "go" },
+    });
+    expect(canConfirmDecision(selection.item, draft)).toBe(false);
+    expect(
+      await prepareDecisionAnswerRequest(selection.item, { ...draft, values: { ship: "wait" } }),
+    ).toMatchObject({
+      ok: true,
+      request: { cardRevision: 4, values: { ship: "wait" } },
     });
   });
 

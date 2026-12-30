@@ -41,6 +41,7 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
   const decision = { project: "app", itemId: "release" };
   const item: DecisionInboxItem = {
     ...decision,
+    cardRevision: 1,
     kind: "decision",
     urgency: "now",
     status: "open",
@@ -64,6 +65,7 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
     counts: { now: 1, today: 0, later: 0, total: 1 },
     items: [item],
   };
+  const reopened = { ...item, cardRevision: 2 };
   const closed = withDecisionStatus(open, item, "answered");
   const live = Atom.make(AsyncResult.success(open));
   using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(item.createdAt));
@@ -91,7 +93,10 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
     });
   });
   using answer = vi.spyOn(decisionInboxCommands.answer, "run").mockImplementation(() => {
-    registry.set(live, AsyncResult.success(closed));
+    registry.set(
+      live,
+      AsyncResult.success(withDecisionStatus(registry.get(live).value, item, "answered")),
+    );
     return Effect.succeed({
       ok: true,
       itemId: item.itemId,
@@ -101,7 +106,7 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
     });
   });
   using undo = vi.spyOn(decisionInboxCommands.undo, "run").mockImplementation(() => {
-    registry.set(live, AsyncResult.success(open));
+    registry.set(live, AsyncResult.success({ ...open, items: [reopened] }));
     return Effect.succeed({
       ok: true,
       itemId: item.itemId,
@@ -160,6 +165,7 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
     input: {
       ...decision,
       threadId: thread.threadId,
+      cardRevision: 1,
       values: { ship: "go" },
       choicesHash: hashDecisionChoices(item.choices),
       contentDigest: hashDecisionContent(item),
@@ -187,7 +193,7 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
       live,
       AsyncResult.success({
         ...open,
-        items: [item, other],
+        items: [reopened, other],
         counts: { now: 2, today: 0, later: 0, total: 2 },
       }),
     ),
@@ -197,6 +203,17 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
   await later.click();
   await expect.element(chat.getByText("Deferred")).toBeVisible();
   await expect.element(panel.getByRole("heading", { name: other.title })).toBeVisible();
+  await chat.getByText("Ship now").click();
+  await expect.element(confirm).toBeEnabled();
+  await confirm.click();
+  await expect.element(chat.getByRole("button", { name: "Undo" })).toBeVisible();
+  expect(answer.mock.calls[1]?.[1]).toMatchObject({
+    environmentId,
+    input: { ...decision, cardRevision: 2, values: { ship: "go" } },
+  });
+  expect(answer.mock.calls[1]?.[1].input.submissionKey).not.toBe(
+    answer.mock.calls[0]?.[1].input.submissionKey,
+  );
 });
 
 it("offers only the exact Inbox jump for a live guarded chat card", async () => {
