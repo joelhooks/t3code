@@ -68,9 +68,44 @@ const runSnapshots = (provider: string) =>
   );
 
 describe("makeRunOutcomeRecorder", () => {
+  it.effect("labels runs only with registered drivers, even for custom instance names", () =>
+    Effect.gen(function* () {
+      const instances = new Map([
+        ["codex", "codex"],
+        ["custom-codex", "codex"],
+        ["custom-driver", "private-driver"],
+      ]);
+      const recorder = makeRunOutcomeRecorder(
+        () => Effect.succeed(false),
+        (id) => {
+          const driverKind = instances.get(id);
+          return Effect.succeed(driverKind ? { driverKind } : undefined);
+        },
+      );
+      const events = ["codex", "custom-codex", "custom-driver", "missing", "pi"].map((id, index) =>
+        runUpdated(index + 1, id, {
+          id: RunId.make("run:" + id),
+          status: "completed",
+          startedAt: null,
+          completedAt: null,
+        }),
+      );
+      const outcomes = yield* recorder.prepare(events);
+      assert.deepStrictEqual(
+        outcomes.map(({ attributes }) => Object.fromEntries(attributes).provider),
+        ["codex", "codex", "other", "other", "other"],
+      );
+    }),
+  );
+
   it.effect("counts completed runs without recording negative latency", () =>
     Effect.gen(function* () {
-      const record = commitWith(makeRunOutcomeRecorder(() => Effect.succeed(false)));
+      const record = commitWith(
+        makeRunOutcomeRecorder(
+          () => Effect.succeed(false),
+          () => Effect.succeed({ driverKind: "cursor" }),
+        ),
+      );
       yield* record([
         runUpdated(1, "clock-skew", {
           id: RunId.make("run:metrics:skew"),
@@ -79,7 +114,7 @@ describe("makeRunOutcomeRecorder", () => {
           completedAt: at("2026-10-19T11:59:50.000Z"),
         }),
       ]);
-      const snapshots = yield* runSnapshots("clock-skew");
+      const snapshots = yield* runSnapshots("cursor");
       const counter = snapshots.find((snapshot) => snapshot.id === "t3_runs_total");
       assert.strictEqual(counter?.type === "Counter" ? counter.state.count : undefined, 1);
       assert.isFalse(snapshots.some((snapshot) => snapshot.type === "Histogram"));
@@ -89,7 +124,10 @@ describe("makeRunOutcomeRecorder", () => {
   it.effect("records a finished run once, labelled, with its queue wait and duration", () =>
     Effect.gen(function* () {
       // A subagent thread's first run carries no delegatedTaskId; only its lineage says delegated.
-      const recorder = makeRunOutcomeRecorder(() => Effect.succeed(true));
+      const recorder = makeRunOutcomeRecorder(
+        () => Effect.succeed(true),
+        () => Effect.succeed({ driverKind: "claudeAgent" }),
+      );
       const record = commitWith(recorder);
       const finished = {
         id: RunId.make("run:metrics:once"),
@@ -105,12 +143,12 @@ describe("makeRunOutcomeRecorder", () => {
       // Later updates to a finished run, such as its checkpoint, are not another run.
       yield* record([runUpdated(3, "p1", finished)]);
 
-      const snapshots = yield* runSnapshots("p1");
+      const snapshots = yield* runSnapshots("claudeAgent");
       const byId = (id: string) => snapshots.find((snapshot) => snapshot.id === id);
       const counter = byId("t3_runs_total");
       assert.strictEqual(counter?.type === "Counter" ? counter.state.count : undefined, 1);
       assert.deepStrictEqual(counter?.attributes, {
-        provider: "p1",
+        provider: "claudeAgent",
         modelFamily: "claude",
         outcome: "completed",
         delegated: "true",
@@ -272,7 +310,7 @@ describe("EventSink run outcomes", () => {
         ];
         assert.strictEqual(terminalEvents.length, 1);
         assert.strictEqual(unrelatedEvents.length, 1);
-        const counter = (yield* runSnapshots("p-sink")).find(
+        const counter = (yield* runSnapshots("other")).find(
           (snapshot) => snapshot.id === "t3_runs_total",
         );
         assert.strictEqual(counter?.type === "Counter" ? counter.state.count : undefined, 1);

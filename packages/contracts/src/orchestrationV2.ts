@@ -2469,14 +2469,12 @@ const OrchestrationV2HandoffRequestFields = {
 } as const;
 
 /**
- * A report the user asked the agent to send to the T3 team, shown for approval. Send stores and
- * sends exactly `preview`, with `conversationTrace` as its trace if the user included the
- * conversation. Once answered, the card keeps only what was sent.
+ * The user can save the preview locally with the optional conversation in place of the outline.
  */
 const OrchestrationV2FeedbackRequestFields = {
   type: Schema.Literal("feedback_request"),
   preview: AgentFeedbackPreview,
-  /** The preview's trace with message text, sent instead if the user includes the conversation. */
+  /** The preview's trace with message text, saved instead if the user includes the conversation. */
   conversationTrace: Schema.optionalKey(AgentFeedbackTrace),
   feedbackStatus: AgentFeedbackRequestStatus,
 } as const;

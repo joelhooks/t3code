@@ -48,6 +48,9 @@ function useHostNote() {
   return (host: TelemetryHost): string | null => {
     switch (host.state) {
       case "locked":
+        if (host.status?.lockDetail === "T3CODE_TELEMETRY_HOST") {
+          return gt`No telemetry host configured`;
+        }
         return host.status?.lockDetail === undefined
           ? gt`Locked`
           : gt`Locked by ${{ source: host.status.lockDetail }}`;

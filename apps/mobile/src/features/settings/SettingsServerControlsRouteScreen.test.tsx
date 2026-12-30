@@ -149,6 +149,7 @@ vi.mock("./settings-environment-filter", () => ({
 }));
 
 import {
+  SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
@@ -159,12 +160,14 @@ function environment(environmentId: string, label: string) {
     label,
     connection: { phase: "connected" },
     serverConfig: {
+      observability: { telemetry: { lockDetail: "" } },
       settings: {
         ...DEFAULT_SERVER_SETTINGS,
         defaultAutoPull: false,
         sidebarAutoSettleOnMerge: false,
       },
       environment: {
+        platform: { machine: "server" },
         capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
       },
     },
@@ -191,6 +194,17 @@ afterEach(() => {
 });
 
 describe("SettingsServerControlsRouteScreen", () => {
+  it("identifies only the computer without a telemetry host", () => {
+    const remote = environment("remote", "Remote");
+    remote.serverConfig.observability.telemetry.lockDetail = "T3CODE_TELEMETRY_HOST";
+    mocks.targets.push(remote);
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+    expect(container.textContent).toContain(
+      "Telemetry is off on Remote. No telemetry host is configured.",
+    );
+    expect(container.textContent).not.toContain("Telemetry is off on Local");
+  });
+
   it("sends a draft saved during a pending write once that write settles", async () => {
     const pending = Promise.withResolvers<AsyncResult.Success<void>>();
     mocks.updateSettings.mockReturnValueOnce(pending.promise);

@@ -44,6 +44,7 @@ import * as SqlError from "effect/sql/SqlError";
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
+import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
 import * as HtmlCardAnswers from "./HtmlCardAnswers.ts";
@@ -426,11 +427,14 @@ const layerBase: Layer.Layer<
           }),
         );
       });
-    const runOutcomes = makeRunOutcomeRecorder((threadId) =>
-      // One payload row; unlike the shell, it still resolves a deleted child thread.
-      projectionStore
-        .getThread(threadId)
-        .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
+    const providers = yield* Effect.serviceOption(ProviderInstanceRegistry);
+    const runOutcomes = makeRunOutcomeRecorder(
+      (threadId) =>
+        // One payload row; unlike the shell, it still resolves a deleted child thread.
+        projectionStore
+          .getThread(threadId)
+          .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
+      Option.getOrUndefined(providers)?.getInstance,
     );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
     const publishStoredEvents = (

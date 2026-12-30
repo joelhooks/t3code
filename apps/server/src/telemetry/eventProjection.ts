@@ -43,7 +43,6 @@ const SAFE_MODEL =
   /^(?:custom:[A-Za-z0-9._-]{1,64}|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?)$/;
 const APP_FRAME =
   /^(?:(?:apps|packages)\/[a-z0-9-]{1,40}\/src\/[A-Za-z0-9_./-]{1,160}|(?:dist|assets)\/[A-Za-z0-9._-]{1,120})(?::\d{1,7})?$/;
-const FEEDBACK_SUBJECT = /^[A-Za-z0-9_.:-]{1,64}(?: [A-Za-z0-9_-]{1,32}){0,3}$/;
 
 const matches =
   (shape: RegExp): Check =>
@@ -102,9 +101,6 @@ const list =
       .filter((entry) => entry !== undefined);
     return kept.length > 0 ? kept : undefined;
   };
-// Feedback text and its trace: FeedbackService scrubs and bounds them, and only a report the
-// user approved carries them.
-const approved: Check = (value) => value;
 
 const CLIENT: Fields = {
   surface: oneOf("web", "desktop", "mobile", "cli"),
@@ -274,22 +270,6 @@ const EVENTS: Readonly<Record<string, EventSpec>> = {
   "chatgpt.auth.completed": { fields: CHATGPT },
   "chatgpt.transfer.started": { fields: CHATGPT },
   "chatgpt.transfer.completed": { fields: CHATGPT },
-  "agent.feedback": {
-    omitInstallId: true,
-    fields: {
-      kind: token,
-      subject: matches(FEEDBACK_SUBJECT),
-      errorCode: token,
-      userRequested: bool,
-      source: oneOf("mcp", "cli"),
-      provider: token,
-      model,
-      expected: approved,
-      actual: approved,
-      workaround: approved,
-      trace: approved,
-    },
-  },
   // Automatic reports: codes, app frames and counts. Never a message or a stack.
   "error.reported": {
     fullOnly: true,
@@ -378,13 +358,6 @@ export function projectEvent(
     if (!Object.hasOwn(properties, key)) continue;
     const value = check(properties[key]);
     if (value !== undefined) kept[key] = value;
-  }
-  // Feedback text and its trace leave only in a report the user approved.
-  if (event === "agent.feedback" && kept.userRequested !== true) {
-    delete kept.expected;
-    delete kept.actual;
-    delete kept.workaround;
-    if ("trace" in kept) kept.trace = null;
   }
   return { properties: kept, omitInstallId: spec.omitInstallId === true };
 }
