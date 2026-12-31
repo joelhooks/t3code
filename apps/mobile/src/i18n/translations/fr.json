@@ -4353,6 +4353,7 @@
   "a1dbcb6bfbe48af8": ["Impossible d’envoyer les commentaires à OpenAI.\n\n", ["errorMessage"]],
   "fa60533754555b79": "C’est trop loin pour y accéder directement. Remontez dans la conversation pour le retrouver.",
   "7bba83f69185a73e": "Ceci ne figure plus dans la conversation.",
+  "82d31c537269f3ac": "Impossible de charger cette partie de la conversation. Touchez à nouveau le lien.",
   "99176868269d7231": "Plus",
   "945d51eefb352167": "Un invité a envoyé un message à ce fil. Consultez-le avant de reporter le fil.",
   "9d8419ae066f8832": "Réordonner",

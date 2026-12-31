@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { createThreadJumpHistoryAtom } from "@t3tools/client-runtime/state/threads";
+import {
+  type createThreadJumpHistoryAtom,
+  THREAD_JUMP_LOAD_ERROR,
+} from "@t3tools/client-runtime/state/threads";
 import {
   finishThreadMessageJump,
   pendingThreadJump,
@@ -15,6 +18,7 @@ import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadFeedRow } from "./pending-thread-feed";
+import type { ThreadFeedHistoryControls } from "./ThreadFeed";
 
 export function useThreadDeepLinkJump(
   { environmentId, threadId }: ScopedThreadRef,
@@ -22,14 +26,21 @@ export function useThreadDeepLinkJump(
 ) {
   const threadKey = scopedThreadKey(environmentId, threadId);
   const jump = useSyncExternalStore(subscribeThreadMessageJump, () => pendingThreadJump(threadKey));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release only the jump this screen took over when the thread closes
-  useEffect(() => (jump ? watchThreadJump(threadKey, jump.key) : undefined), [jump, threadKey]);
   const history = useAtomValue(
     jumpHistoryAtom(
       jump?.deepLink ? { ...jump.target, key: jump.key, environmentId, threadId } : null,
     ),
   );
   const [notice, setNotice] = useState<{ key: string; message: string } | null>(null);
+  const waitingForHistory = history._tag === "loading";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release only the jump this screen took over when the thread closes
+  useEffect(() => {
+    if (!jump) return;
+    return watchThreadJump(threadKey, jump.key, {
+      waitingForHistory,
+      onLinkExpired: () => setNotice({ key: jump.key, message: THREAD_JUMP_LOAD_ERROR }),
+    });
+  }, [jump, threadKey, waitingForHistory]);
   if (jump && jump.key !== notice?.key) {
     if (jump.deepLink && history._tag === "failed") {
       setNotice({ key: jump.key, message: history.message });
@@ -69,6 +80,8 @@ export function useThreadDeepLinkJump(
 
   return {
     jump,
+    paletteMessageId:
+      jump && !jump.deepLink && jump.target.kind === "message" ? jump.target.messageId : null,
     jumpToMessageId:
       jump?.deepLink && history._tag === "found"
         ? jump.target.kind === "message"
@@ -78,6 +91,48 @@ export function useThreadDeepLinkJump(
     notice,
     onJumped,
   };
+}
+
+// Palette results load through the selected message without the deep link page limit.
+export function useThreadJumpTarget({
+  link,
+  loaded,
+  catchingUp,
+  ready,
+  history,
+}: {
+  link: ReturnType<typeof useThreadDeepLinkJump>;
+  loaded: boolean;
+  catchingUp: boolean;
+  ready: boolean;
+  history: ThreadFeedHistoryControls | undefined;
+}) {
+  const { jump, paletteMessageId } = link;
+  const loadEarlier = useEffectEvent(() => {
+    if (paletteMessageId !== null) history?.onLoadThrough(paletteMessageId);
+  });
+  const unloaded =
+    history !== undefined &&
+    (history.hasMoreHistory || history.gaps.length > 0 || history.hasDeferredTurnWork);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- page toward a missing search result or release the request once the server confirms its absence
+  useEffect(() => {
+    if (!jump || paletteMessageId === null || loaded || !ready || history?.loading) return;
+    if (unloaded && history?.error === null) {
+      loadEarlier();
+    } else if (!catchingUp) {
+      finishThreadMessageJump(jump.threadKey, jump.key);
+    }
+  }, [
+    catchingUp,
+    history?.error,
+    history?.loading,
+    jump,
+    loaded,
+    paletteMessageId,
+    ready,
+    unloaded,
+  ]);
+  return loaded ? paletteMessageId : link.jumpToMessageId;
 }
 
 export function useThreadJumpLanding(input: {

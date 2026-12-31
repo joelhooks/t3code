@@ -176,7 +176,15 @@ describe("citedThreadSnapshot", () => {
     ).toEqual({ message: null, hasMoreHistory: false, deferredTurnFolds: 0 });
   });
 
-  it("waits for a thread that is catching up before calling the cited message missing (#69562)", () => {
+  it("waits for sync only when the cited message is missing (#69562)", () => {
+    const loaded = {
+      projection: {
+        visibleTurnItems: [{ item: { type: "assistant_message", messageId: "cited" } }],
+      },
+    } as unknown as NonNullable<Parameters<typeof citedThreadSnapshot>[0]["thread"]>;
+    expect(citedThreadSnapshot({ ...unloaded, thread: loaded, catchingUp: true })?.message).toBe(
+      "assistant",
+    );
     const thread = { projection: { visibleTurnItems: [] } } as unknown as NonNullable<
       Parameters<typeof citedThreadSnapshot>[0]["thread"]
     >;

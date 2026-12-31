@@ -48,18 +48,30 @@ export function requestThreadMessageJump(threadKey: string, messageId: MessageId
 }
 
 export function pendingThreadJump(threadKey: string) {
-  return pending?.threadKey === threadKey && Date.now() - pending.at < PENDING_JUMP_MS
+  return pending?.threadKey === threadKey &&
+    (shownKey === pending.key || Date.now() - pending.at < PENDING_JUMP_MS)
     ? pending
     : null;
 }
 
-export function watchThreadJump(threadKey: string, key: string) {
+export function watchThreadJump(
+  threadKey: string,
+  key: string,
+  options: { waitingForHistory: boolean; onLinkExpired: () => void },
+) {
   if (pending?.threadKey !== threadKey || pending.key !== key) return;
   shownKey = key;
-  const timer = setTimeout(
-    () => finishThreadMessageJump(threadKey, key),
-    Math.max(0, pending.at + PENDING_JUMP_MS - Date.now()),
-  );
+  // History owns its no-progress deadline. Give the feed its own window to mount and scroll.
+  const { deepLink, at } = pending;
+  const timer =
+    deepLink && options.waitingForHistory
+      ? undefined
+      : setTimeout(
+          () => {
+            if (finishThreadMessageJump(threadKey, key) && deepLink) options.onLinkExpired();
+          },
+          deepLink ? PENDING_JUMP_MS : Math.max(0, at + PENDING_JUMP_MS - Date.now()),
+        );
   return () => {
     clearTimeout(timer);
     if (shownKey !== key) return;

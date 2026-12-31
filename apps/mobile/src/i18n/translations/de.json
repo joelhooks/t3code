@@ -4397,6 +4397,7 @@
   "a1dbcb6bfbe48af8": ["Feedback konnte nicht an OpenAI gesendet werden.\n\n", ["errorMessage"]],
   "fa60533754555b79": "Das liegt zu weit zurück, um direkt dorthin zu springen. Scrolle nach oben, um es zu finden.",
   "7bba83f69185a73e": "Das ist nicht mehr im Chat.",
+  "82d31c537269f3ac": "Dieser Teil des Chats konnte nicht geladen werden. Tippe erneut auf den Link.",
   "99176868269d7231": "Mehr",
   "945d51eefb352167": "Ein Gast hat diesem Thread eine Nachricht geschickt. Sieh sie dir an, bevor du den Thread zurückstellst.",
   "9d8419ae066f8832": "Neu anordnen",

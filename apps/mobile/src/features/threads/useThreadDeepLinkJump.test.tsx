@@ -1,4 +1,4 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   createThreadJumpHistoryAtom,
   EMPTY_ENVIRONMENT_THREAD_STATE,
@@ -13,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/thread-message-jump";
 import {
   buildThreadFeed,
-  type ThreadFeedEntry,
+  threadFeedEntryMatchesSource,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import { EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -28,7 +28,11 @@ import {
   v2Projection,
   v2ThreadId,
 } from "../../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
-import { useThreadDeepLinkJump, useThreadJumpLanding } from "./useThreadDeepLinkJump";
+import {
+  useThreadDeepLinkJump,
+  useThreadJumpLanding,
+  useThreadJumpTarget,
+} from "./useThreadDeepLinkJump";
 
 const threadKey = `env:${v2ThreadId}`;
 const messageId = MessageId.make("chart");
@@ -39,8 +43,12 @@ const live: EnvironmentThreadState = {
 };
 const cached: EnvironmentThreadState = { ...live, status: "cached" };
 const syncError = { ...cached, error: Option.some(new ThreadSyncError()) };
-const tooFar = "This is too far back to jump to. Scroll up to find it.";
+const loadFailed = "Couldn't load this part of the chat. Tap the link again.";
 const missing = "This is no longer in the chat.";
+const partial = {
+  ...live,
+  history: { ...live.history, hasMoreHistory: true, historyCursor: "older" },
+};
 
 function withTarget(kind: "message" | "preview") {
   const row = v2MessageRow("chart", 0);
@@ -59,7 +67,10 @@ function withTarget(kind: "message" | "preview") {
   return { ...live, data };
 }
 
-function setup(initial: EnvironmentThreadState, page?: EnvironmentThreadState) {
+function setup(
+  initial: EnvironmentThreadState,
+  pages: ReadonlyArray<EnvironmentThreadState | Promise<EnvironmentThreadState> | null> = [],
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const registry = AtomRegistry.make();
@@ -69,8 +80,9 @@ function setup(initial: EnvironmentThreadState, page?: EnvironmentThreadState) {
   const history = createThreadJumpHistoryAtom(() => state, {
     label: "page",
     run: () =>
-      Effect.sync(() => {
-        if (++loads === 1 || !page) {
+      Effect.promise(async () => {
+        const page = await pages[loads++];
+        if (!page) {
           registry.set(state, { ...initial, history: { ...initial.history, error: "503" } });
           return { _tag: "error", message: "503" } as const;
         }
@@ -81,12 +93,29 @@ function setup(initial: EnvironmentThreadState, page?: EnvironmentThreadState) {
   const notices: string[] = [];
   const scroll = vi.fn();
   let link!: ReturnType<typeof useThreadDeepLinkJump>;
-  function Probe({ feed, waiting }: { feed?: ReadonlyArray<ThreadFeedEntry>; waiting: boolean }) {
+  type Feed = "projection" | "empty" | undefined;
+  function Probe({ source, waiting }: { source: Feed; waiting: boolean }) {
+    const snapshot = useAtomValue(state);
+    const feed =
+      source === "projection"
+        ? buildThreadFeed(Option.getOrNull(snapshot.data)?.visibleTurnItems ?? [])
+        : source === "empty"
+          ? []
+          : undefined;
     const current = useThreadDeepLinkJump(
       { environmentId: EnvironmentId.make("env"), threadId: v2ThreadId },
       history,
     );
-    const { jump, notice } = current;
+    const { jump, notice, paletteMessageId } = current;
+    const target = useThreadJumpTarget({
+      link: current,
+      loaded:
+        paletteMessageId !== null &&
+        !!feed?.some((entry) => threadFeedEntryMatchesSource(entry, paletteMessageId)),
+      catchingUp: waiting,
+      ready: feed !== undefined,
+      history: undefined,
+    });
     useLayoutEffect(() => {
       link = current;
     });
@@ -95,7 +124,7 @@ function setup(initial: EnvironmentThreadState, page?: EnvironmentThreadState) {
     }, [notice]);
     useThreadJumpLanding({
       key: jump?.key,
-      messageId: !feed || !jump ? null : jump.deepLink ? current.jumpToMessageId : messageId,
+      messageId: feed ? target : null,
       presented: feed ?? [],
       waiting,
       onMissing: () => current.onJumped("missing"),
@@ -116,11 +145,11 @@ function setup(initial: EnvironmentThreadState, page?: EnvironmentThreadState) {
     get loads() {
       return loads;
     },
-    render: (key = "thread", feed?: ReadonlyArray<ThreadFeedEntry>, waiting = false) =>
+    render: (key = "thread", source?: Feed, waiting = false) =>
       act(async () => {
         root.render(
           <RegistryContext value={registry}>
-            <Probe key={key} feed={feed} waiting={waiting} />
+            <Probe key={key} source={source} waiting={waiting} />
           </RegistryContext>,
         );
       }),
@@ -173,34 +202,54 @@ it.each(["message", "preview"] as const)(
   },
 );
 
+it("lands a loaded palette result immediately while the thread is syncing", async () => {
+  using screen = setup({ ...withTarget("message"), status: "synchronizing" });
+  await screen.render("thread", "projection", true);
+  await act(async () => requestThreadMessageJump(threadKey, messageId));
+  expect(screen.scroll).toHaveBeenCalledExactlyOnceWith(0);
+  expect(screen.link.jump).toBeNull();
+  expect(screen.notices).toEqual([]);
+});
+
+it.each(["message", "preview"] as const)(
+  "lands ?%s from the saved copy at 5 s offline",
+  async (kind) => {
+    const saved = { ...withTarget(kind), status: "cached" as const };
+    using screen = setup(saved);
+    await screen.render("thread", "projection", true);
+    await screen.tap(kind);
+    await screen.advance(4_999);
+    expect(screen.scroll).not.toHaveBeenCalled();
+    await screen.advance(1);
+    expect(screen.scroll).toHaveBeenCalledExactlyOnceWith(0);
+    expect(screen.link.jump).toBeNull();
+    expect(screen.notices).toEqual([]);
+  },
+);
+
 it("lands a second tap after the first history load failed", async () => {
-  using screen = setup(
-    {
-      ...live,
-      history: { ...live.history, hasMoreHistory: true, historyCursor: "older" },
-    },
-    withTarget("message"),
-  );
-  await screen.render("thread", buildThreadFeed([v2MessageRow("chart", 0)]));
+  using screen = setup(partial, [null, withTarget("message")]);
+  await screen.render("thread", "projection");
   await screen.tap();
-  expect(screen.link.notice?.message).toBe(tooFar);
+  expect(screen.link.notice?.message).toBe(loadFailed);
   expect(screen.link.jump).toBeNull();
   expect(screen.loads).toBe(1);
   await screen.tap();
   expect(screen.loads).toBe(2);
   expect(screen.scroll).toHaveBeenCalledExactlyOnceWith(0);
   expect(screen.link.notice).toBeNull();
-  expect(screen.notices).toEqual([tooFar]);
+  expect(screen.notices).toEqual([loadFailed]);
 });
 
-it("lands once when sync retries 250 ms after a stream error", async () => {
+it("lands once when the missing message arrives on reconnect after 8 s", async () => {
   using screen = setup(syncError);
-  await screen.render("thread", buildThreadFeed([v2MessageRow("chart", 0)]));
+  await screen.render("thread", "projection");
   await screen.tap();
   await screen.tap();
-  await screen.advance(250);
+  await screen.advance(8_000);
+  expect(screen.scroll).not.toHaveBeenCalled();
+  expect(screen.link.jump).not.toBeNull();
   await screen.update(withTarget("message"));
-  await screen.advance(5_000);
   expect(screen.scroll).toHaveBeenCalledExactlyOnceWith(0);
   expect(screen.notices).toEqual([]);
   expect(screen.link.jump).toBeNull();
@@ -213,19 +262,20 @@ it.each([
   { ...live, history: { ...live.history, loading: true } },
 ])("drops a stalled jump after one notice ($status, case $#)", async (initial) => {
   using screen = setup(initial);
-  await screen.render("thread", buildThreadFeed([v2MessageRow("chart", 0)]));
+  await screen.render("thread", "projection");
   await screen.tap();
-  await screen.advance(4_999);
+  await screen.advance(19_999);
   expect(screen.notices).toEqual([]);
+  expect(screen.link.jump).not.toBeNull();
   await screen.advance(1);
-  expect(screen.link.notice?.message).toBe(tooFar);
+  expect(screen.link.notice?.message).toBe(loadFailed);
   expect(pendingThreadJump(threadKey)).toBeNull();
   await screen.advance(4_000);
   expect(screen.link.notice).toBeNull();
   await screen.advance(20 * 60_000);
   await screen.update(withTarget("message"));
   expect(screen.scroll).not.toHaveBeenCalled();
-  expect(screen.notices).toEqual([tooFar]);
+  expect(screen.notices).toEqual([loadFailed]);
 });
 
 it("keeps the same deadline while a failed sync retries", async () => {
@@ -236,19 +286,68 @@ it("keeps the same deadline while a failed sync retries", async () => {
   await screen.update(syncError);
   await screen.advance(250);
   await screen.update({ ...live, status: "synchronizing" });
-  await screen.advance(2_750);
-  expect(screen.notices).toEqual([tooFar]);
+  await screen.advance(17_750);
+  expect(screen.notices).toEqual([loadFailed]);
   expect(screen.link.jump).toBeNull();
 });
 
+it("restarts the saved-copy wait when the stream applies data", async () => {
+  using screen = setup(cached);
+  await screen.render("thread", "projection", true);
+  await screen.tap();
+  await screen.advance(4_000);
+  await screen.update({ ...withTarget("message"), status: "synchronizing", sequence: 2 });
+  await screen.advance(4_999);
+  expect(screen.scroll).not.toHaveBeenCalled();
+  await screen.advance(1);
+  expect(screen.scroll).toHaveBeenCalledExactlyOnceWith(0);
+  expect(screen.notices).toEqual([]);
+});
+
+it.each([cached, { ...partial, history: { ...partial.history, loading: true } }])(
+  "gives a pending sync or page and each following page a fresh deadline ($status)",
+  async (initial) => {
+    const pages = Array.from({ length: 10 }, () => Promise.withResolvers<EnvironmentThreadState>());
+    using screen = setup(
+      initial,
+      pages.map((page) => page.promise),
+    );
+    await screen.render("thread", "projection");
+    await screen.tap();
+    await screen.advance(19_000);
+    await screen.update(partial);
+    for (const [index, page] of pages.entries()) {
+      await screen.advance(19_000);
+      expect(screen.loads).toBe(index + 1);
+      expect(pendingThreadJump(threadKey)).not.toBeNull();
+      await act(async () => page.resolve(index === 9 ? withTarget("message") : partial));
+    }
+    expect(screen.scroll).toHaveBeenCalledExactlyOnceWith(0);
+    expect(screen.link.jump).toBeNull();
+    expect(screen.notices).toEqual([]);
+  },
+);
+
+it.each(["message", "preview"] as const)(
+  "reports a ?%s link when the feed never mounts",
+  async (kind) => {
+    using screen = setup(withTarget(kind));
+    await screen.render();
+    await screen.tap(kind);
+    await screen.advance(30_000);
+    expect(screen.link.jump).toBeNull();
+    expect(screen.notices).toEqual([loadFailed]);
+  },
+);
+
 it("releases a vanished preview and a non-rendered palette result after paging", async () => {
   using screen = setup(withTarget("preview"));
-  await screen.render("thread", [], true);
+  await screen.render("thread", "empty", true);
   await screen.tap("preview");
   expect(screen.link.jumpToMessageId).toBe("chart");
   await screen.update(live);
   expect(screen.notices).toEqual([]);
-  await screen.render("thread", []);
+  await screen.render("thread", "empty");
   expect(screen.link.jump).toBeNull();
   expect(screen.notices).toEqual([missing]);
   await act(async () => requestThreadMessageJump(threadKey, messageId));

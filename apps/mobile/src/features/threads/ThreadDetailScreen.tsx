@@ -115,7 +115,6 @@ import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -198,7 +197,6 @@ import { previewEnvironment, useThreadServerBrowserTabCount } from "../../state/
 import { useHtmlRenderTheme } from "./HtmlRenderWebView";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { finishThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
@@ -289,7 +287,7 @@ import { AwakesPill } from "../awakes/AwakesPill";
 import { MOBILE_MOTION } from "../../lib/designTokens";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
-import { useThreadDeepLinkJump } from "./useThreadDeepLinkJump";
+import { useThreadDeepLinkJump, useThreadJumpTarget } from "./useThreadDeepLinkJump";
 import { Toast } from "../../components/ui/Toast";
 import { useEnvironmentQuery } from "../../state/query";
 import { feedScrollTrace } from "../diagnostics/feedScrollTrace";
@@ -1186,10 +1184,7 @@ function ThreadDetailBody(
     { environmentId: props.environmentId, threadId: props.selectedThread.id },
     jumpHistoryAtom,
   );
-  const { jump } = deepLink;
-  // Palette results load through the selected message without the deep link page limit.
-  const jumpMessageId =
-    jump && !jump.deepLink && jump.target.kind === "message" ? jump.target.messageId : null;
+  const { jump, paletteMessageId: jumpMessageId } = deepLink;
   const selectJumpMessageInRows = useMemo(
     () => (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
       rows.some(({ item }) => {
@@ -1215,46 +1210,18 @@ function ThreadDetailBody(
     (selectedThreadFeed !== undefined
       ? selectedThreadFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpMessageId))
       : props.pendingCreationMessage?.messageId === jumpMessageId || jumpMessageInRows);
-  const historyForJump = props.historyControls;
-  // History down to the message in one request; another page if it is not
-  // there yet.
-  const loadEarlierForJump = useEffectEvent(() => {
-    if (jumpMessageId !== null) historyForJump?.onLoadThrough(jumpMessageId);
-  });
-  // A message the feed lacks is above its top, in a gap an earlier jump left, or inside a deferred turn.
-  const jumpHistoryUnloaded =
-    historyForJump !== undefined &&
-    (historyForJump.hasMoreHistory ||
-      historyForJump.gaps.length > 0 ||
-      historyForJump.hasDeferredTurnWork);
-  // Read only for a jump, so a plain open does not render again when its sync answers.
   const catchingUp = useAtomValue(
-    jump === null || props.selectedThreadDetailRef === null
+    jumpMessageId === null || jumpMessageLoaded || props.selectedThreadDetailRef === null
       ? NOT_CATCHING_UP_ATOM
       : environmentThreadDetails.catchingUpAtom(props.selectedThreadDetailRef),
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history from the server until the jump target message loads, or ends the jump
-  useEffect(() => {
-    if (jumpMessageId === null || jumpMessageLoaded || contentPresentationKind !== "ready") return;
-    if (historyForJump?.loading) return;
-    if (!jumpHistoryUnloaded || historyForJump?.error !== null) {
-      // The message can be newer than the saved copy on screen, so let the thread catch up first.
-      if (catchingUp) return;
-      finishThreadMessageJump(selectedThreadKey, jump?.key);
-      return;
-    }
-    loadEarlierForJump();
-  }, [
+  const jumpToMessageId = useThreadJumpTarget({
+    link: deepLink,
+    loaded: jumpMessageLoaded,
     catchingUp,
-    contentPresentationKind,
-    historyForJump?.error,
-    historyForJump?.loading,
-    jumpHistoryUnloaded,
-    jump?.key,
-    jumpMessageId,
-    jumpMessageLoaded,
-    selectedThreadKey,
-  ]);
+    ready: contentPresentationKind === "ready",
+    history: props.historyControls,
+  });
   const canRunThreadCommand =
     !props.draftMode &&
     props.canOperateThread &&
@@ -2043,11 +2010,7 @@ function ThreadDetailBody(
     freeze,
     anchorMessageId,
     openAtLastUserMessage,
-    jumpToMessageId: catchingUp
-      ? null
-      : jumpMessageLoaded
-        ? jumpMessageId
-        : deepLink.jumpToMessageId,
+    jumpToMessageId,
     jumpRequestKey: jump?.key,
     onJumpedToMessage: (result) => {
       const preview = deepLink.onJumped(result);

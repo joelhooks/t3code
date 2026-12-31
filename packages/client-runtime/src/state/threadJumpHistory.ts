@@ -31,23 +31,25 @@ const TOO_FAR = {
   message: msg("This is too far back to jump to. Scroll up to find it."),
 } as const;
 const MISSING = { _tag: "failed", message: msg("This is no longer in the chat.") } as const;
+export const THREAD_JUMP_LOAD_ERROR = msg(
+  "Couldn't load this part of the chat. Tap the link again.",
+);
+const LOAD_FAILED = { _tag: "failed", message: THREAD_JUMP_LOAD_ERROR } as const;
 const MAX_PAGES = 10;
 const MAX_FOLDS = 10;
 const MAX_NOOP_RETRIES = 2;
-const STALL_MS = 5_000;
+const SAVED_COPY_MS = 5_000;
+const STALL_MS = 20_000;
 
-function jumpStep(
+function isConfirmed(state: EnvironmentThreadState) {
+  return state.status === "live" && !isThreadCatchingUp(state) && Option.isNone(state.error);
+}
+
+function loadedTarget(
   request: ThreadJumpRequest,
   state: EnvironmentThreadState,
-  pages: number,
-  folds: number,
-  loadFailed: boolean,
-): ThreadJumpHistory | { readonly _tag: "load"; readonly input: LoadEarlierThreadHistoryInput } {
-  const { history } = state;
+): ThreadJumpHistory | undefined {
   const rows = Option.getOrNull(state.data)?.visibleTurnItems;
-  if (state.status === "deleted") return MISSING;
-  // A saved copy can be missing newer rows or about to be replaced by the sync.
-  if (isThreadCatchingUp(state)) return LOADING;
   for (const { item } of rows ?? []) {
     if (request.kind === "preview") {
       if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
@@ -65,9 +67,21 @@ function jumpStep(
       return { _tag: "found" };
     }
   }
-  if (history.loading || !rows || state.status !== "live" || Option.isSome(state.error))
-    return LOADING;
-  if (loadFailed) return TOO_FAR;
+}
+
+function jumpStep(
+  request: ThreadJumpRequest,
+  state: EnvironmentThreadState,
+  pages: number,
+  folds: number,
+): ThreadJumpHistory | { readonly _tag: "load"; readonly input: LoadEarlierThreadHistoryInput } {
+  if (state.status === "deleted") return MISSING;
+  if (!isConfirmed(state)) return LOADING;
+  const found = loadedTarget(request, state);
+  if (found) return found;
+  const { history } = state;
+  const rows = Option.getOrNull(state.data)?.visibleTurnItems;
+  if (history.loading || !rows) return LOADING;
   const fold =
     request.kind === "message"
       ? rows.findLast((row) => row.item.deferredWork?.deferredTurn === true)
@@ -80,7 +94,7 @@ function jumpStep(
   if (fold && folds < MAX_FOLDS && (!canPage || folds < pages)) {
     return { _tag: "load", input: { ...page, workAnchorId: fold.sourceItemId } };
   }
-  if (!canPage) return TOO_FAR;
+  if (!canPage) return pages >= MAX_PAGES ? TOO_FAR : LOAD_FAILED;
   return {
     _tag: "load",
     input:
@@ -106,24 +120,51 @@ export function createThreadJumpHistoryAtom(
       let folds = 0;
       let noopRetries = 0;
       let loading = false;
-      let loadFailed = false;
+      const initial = get.once(state);
+      let syncSequence = Option.isSome(initial.data) ? initial.sequence : -1;
+      let synced = isConfirmed(initial);
+      let waitingForPage = initial.history.loading;
       const controller = new AbortController();
+      let savedTimer: ReturnType<typeof setTimeout>;
+      let stallTimer: ReturnType<typeof setTimeout>;
+      const clearTimers = () => {
+        clearTimeout(savedTimer);
+        clearTimeout(stallTimer);
+      };
       const stop = () => {
-        clearTimeout(timer);
+        clearTimers();
         controller.abort();
       };
       const finish = (outcome: ThreadJumpHistory) => {
         stop();
         get.setSelf(outcome);
       };
-      // Only progress resets the deadline. Stream retries can alternate errors and sync forever.
-      const expire = () => finish(TOO_FAR);
-      let timer = setTimeout(expire, STALL_MS);
+      const restartTimers = () => {
+        clearTimers();
+        savedTimer = setTimeout(() => {
+          // A saved copy can prove a hit, but only a confirmed sync can prove a miss.
+          const saved = loadedTarget(request, get.once(state));
+          if (saved) finish(saved);
+        }, SAVED_COPY_MS);
+        stallTimer = setTimeout(() => finish(LOAD_FAILED), STALL_MS);
+      };
+      restartTimers();
       get.addFinalizer(stop);
       const advance = () => {
         if (controller.signal.aborted || loading) return;
         const snapshot = get.once(state);
-        const step = jumpStep(request, snapshot, pages, folds, loadFailed);
+        // Stream retries can alternate errors and sync forever without applying anything.
+        const confirmed = isConfirmed(snapshot);
+        const syncProgress = confirmed
+          ? !synced
+          : Option.isSome(snapshot.data) && snapshot.sequence > syncSequence;
+        const pageFinished =
+          waitingForPage && !snapshot.history.loading && snapshot.history.error === null;
+        if (syncProgress || pageFinished) restartTimers();
+        synced ||= confirmed;
+        if (Option.isSome(snapshot.data)) syncSequence = Math.max(syncSequence, snapshot.sequence);
+        waitingForPage = snapshot.history.loading;
+        const step = jumpStep(request, snapshot, pages, folds);
         if (step._tag === "loading") return;
         if (step._tag !== "load") return finish(step);
         loading = true;
@@ -144,13 +185,13 @@ export function createThreadJumpHistoryAtom(
           if (outcome === "loaded") {
             if (step.input.workAnchorId === undefined) pages++;
             else folds++;
-            clearTimeout(timer);
-            timer = setTimeout(expire, STALL_MS);
+            restartTimers();
           } else if (outcome === "noop") {
             // A replacement snapshot invalidates the in-flight page, even with the same cursor.
-            loadFailed = get.once(state) === snapshot || ++noopRetries > MAX_NOOP_RETRIES;
+            if (get.once(state) === snapshot || ++noopRetries > MAX_NOOP_RETRIES)
+              return finish(LOAD_FAILED);
           } else if (outcome === "error") {
-            loadFailed = true;
+            return finish(LOAD_FAILED);
           }
           advance();
         });

@@ -2094,7 +2094,11 @@ it.each(["message", "preview"] as const)(
     );
     expect(app.router.history.location.href).toBe(`${path}?${kind}=${target}`);
     expect(
-      add.mock.calls.filter(([toast]) => String(toast.title).startsWith("This is ")),
+      add.mock.calls.filter(
+        ([toast]) =>
+          String(toast.title).startsWith("This is ") ||
+          toast.title === "Couldn't load this part of the chat. Tap the link again.",
+      ),
     ).toHaveLength(0);
     const settlements: string[] = [];
     const unsubscribe = app.router.history.subscribe(({ location, action }) => {
@@ -2134,7 +2138,7 @@ it.each(["message", "preview"])("consumes a failed ?%s link with one notice", as
     // The fake environment rejects the fold load. Only a message can be inside it.
     const title =
       folded && kind === "message"
-        ? "This is too far back to jump to. Scroll up to find it."
+        ? "Couldn't load this part of the chat. Tap the link again."
         : "This is no longer in the chat.";
     const items = folded
       ? thread.items.map((item) =>

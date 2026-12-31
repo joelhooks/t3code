@@ -220,6 +220,10 @@ describe.each(["message", "preview"] as const)("?%s history on web and mobile", 
     data: Option.some(v2Projection),
   };
   const missing = { _tag: "failed", message: "This is no longer in the chat." };
+  const loadFailed = {
+    _tag: "failed",
+    message: "Couldn't load this part of the chat. Tap the link again.",
+  };
   const tooFar = {
     _tag: "failed",
     message: "This is too far back to jump to. Scroll up to find it.",
@@ -305,7 +309,7 @@ describe.each(["message", "preview"] as const)("?%s history on web and mobile", 
       return { _tag: "loaded" };
     });
     const first = jump.start("first");
-    expect(await first.settled).toEqual(tooFar);
+    expect(await first.settled).toEqual(loadFailed);
     first.stop();
     offline = false;
     expect(await jump.start("retry").settled).toMatchObject({ _tag: "found" });
@@ -355,13 +359,13 @@ describe.each(["message", "preview"] as const)("?%s history on web and mobile", 
     expect(await jump.start("resync").settled).toMatchObject({ _tag: "found" });
     expect(jump.loads).toHaveLength(2);
     using stuck = search(partial, () => ({ _tag: "noop" }));
-    expect(await stuck.start("stuck").settled).toEqual(tooFar);
+    expect(await stuck.start("stuck").settled).toEqual(loadFailed);
     expect(stuck.loads).toHaveLength(1);
     using churn = search(partial, (_, update) => {
       update({ ...partial, sequence: churn.loads.length });
       return { _tag: "noop" };
     });
-    expect(await churn.start("churn").settled).toEqual(tooFar);
+    expect(await churn.start("churn").settled).toEqual(loadFailed);
     expect(churn.loads).toHaveLength(3);
   });
 
