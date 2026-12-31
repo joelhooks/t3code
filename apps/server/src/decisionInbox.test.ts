@@ -364,6 +364,7 @@ it("only expands an emphatic yes on an unguarded Yes/No decision without undo", 
     "the answer is always yes",
     "we've talked about this and every time the answer is yes",
     "we've discussed this so many fucking times, and every single time the answer is fucking yes",
+    "We’ve discussed this so many fucking times, and every single time the answer is fucking yes.",
   ];
   for (const words of ["yes", "Yes!", ...emphatic]) {
     expect(matchesSideChatChoice(card, { choice: "use" }, words), words).toBe(true);
@@ -383,6 +384,7 @@ it("only expands an emphatic yes on an unguarded Yes/No decision without undo", 
     "yes?",
     "not yes",
     "yes or no",
+    "yes, no",
     "if we agree, the answer is yes",
     "someone said, the answer is yes",
     "keep the original and use the new layout",
@@ -398,10 +400,39 @@ it("only expands an emphatic yes on an unguarded Yes/No decision without undo", 
   expect(matchesSideChatChoice(editable, { choice: "hold" }, "hold or wait")).toBe(false);
 });
 
-it("requires a complete selection when only the number identifies an option", () => {
+it("requires a whole label, id or position inside a pick without undo", () => {
+  const options = [
+    { id: "now", label: "Ship it", outcome: "Release today." },
+    { id: "later", label: "Hold off", outcome: "Wait 60 days." },
+    { id: "apply", label: "Use now", outcome: "" },
+  ];
+  const item = { ...editable, choices: [{ ...editable.choices[0], options }] };
   const picks = (words: string) =>
-    editable.choices[0].options
-      .filter(({ id }) => matchesSideChatChoice(editable, { choice: id }, words))
+    options.filter(({ id }) => matchesSideChatChoice(item, { choice: id }, words));
+  for (const words of [
+    "go with Hold off",
+    "pick later",
+    "choose the second one",
+    "select 2",
+    "let’s do Hold off",
+    "option 2",
+    "Hold off please",
+    "yes, Hold off",
+  ]) {
+    expect(picks(words), words).toEqual([options[1]]);
+  }
+  expect(picks("Use now please")).toEqual([options[2]]);
+  expect(picks("yes, Use now")).toEqual([options[2]]);
+  for (const words of ["hold", "wait 60 days", "I think 2", "go with later, the answer is yes"]) {
+    expect(picks(words), words).toEqual([]);
+  }
+});
+
+it("requires a complete selection when only the number identifies a reversible option", () => {
+  const card = { ...editable, reversible: { value: true, why: "Editable" } };
+  const picks = (words: string) =>
+    card.choices[0].options
+      .filter(({ id }) => matchesSideChatChoice(card, { choice: id }, words))
       .map(({ id }) => id);
   for (const words of [
     "2",
@@ -541,7 +572,7 @@ it("requires a complete selection when only the number identifies an option", ()
     expect(picks(verb + " hold right now"), verb).toEqual([]);
     const question = editable.choices[0];
     const options = [{ id: "action", label: verb, outcome: "" }, ...question.options.slice(1)];
-    const item = { ...editable, choices: [{ ...question, options }] };
+    const item = { ...card, choices: [{ ...question, options }] };
     for (const words of [verb + " 2 pls", verb + " hold because it's stale"]) {
       expect(matchesSideChatChoice(item, { choice: "action" }, words), words).toBe(false);
     }
@@ -567,7 +598,11 @@ it("matches quantities with their units and refuses conflicting positions for pi
     [["Single column", "Two columns", "Hold"], ["two column"], []],
   ] as const) {
     const options = question.options.map((option, i) => ({ ...option, label: labels[i]! }));
-    const item = { ...editable, choices: [{ ...question, options }] };
+    const item = {
+      ...editable,
+      reversible: { value: true, why: "Editable" },
+      choices: [{ ...question, options }],
+    };
     for (const words of [...picks, ...rejected]) {
       const selected = options.filter(({ id }) =>
         matchesSideChatChoice(item, { choice: id }, words),

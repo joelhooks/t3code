@@ -102,7 +102,6 @@ import {
 import {
   boundTo,
   currentSideChatTerms,
-  isBareYes,
   isNonUndoableDecision,
   isSideChatCloseRequest,
   isSideChatQuestion,
@@ -202,7 +201,6 @@ class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("Decisio
     "thread",
     "answer_disabled",
     "ineligible_answer",
-    "missing_answer",
     "not_undoable",
     "unclear_answer",
   ]),
@@ -1521,7 +1519,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const answerUnlocked = Effect.fn("DecisionInbox.answer")(function* (
     request: DecisionInboxAnswerRequest,
     principal?: EnvironmentSessionPrincipalShape,
-    sideChat?: SideChatAnswer & { readonly words: string },
+    sideChat?: SideChatAnswer,
   ) {
     const source = yield* loadAnswer(request);
     const { itemId, threadId } = request;
@@ -1533,8 +1531,6 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       const state = terminalState(record);
       if (state === "closed")
         return yield* new DecisionInboxItemClosedError({ itemId, status: "resolved" });
-      if (!state && record.reversible?.value === true && isBareYes(sideChat.words))
-        return yield* new DecisionChatError({ reason: "missing_answer" });
       if (state === "answered") {
         const existing = yield* ownsAnswer(record, sideChat);
         if (
@@ -2066,21 +2062,26 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return yield* submitInChat(input, (chat) => answerInChat(input, chat));
   });
   const answerInChat = Effect.fnUntraced(function* (input: SideChatAnswer, chat: Chat) {
+    const openCard = Effect.fnUntraced(function* () {
+      if (unconfirmed.has(decisionItemKey(chat)))
+        return yield* new DecisionInboxSideChatError({ code: "outcome_unknown" });
+      const { record, item } = yield* boundCard(input, chat);
+      const state = terminalState(record);
+      if (state) return yield* new DecisionInboxSideChatError({ code: state });
+      return item;
+    });
+    // A bare agreement may name an option. Recheck it against the bound card before refusing.
+    const latest = chat.latest ?? chat.latestFor(yield* openCard());
     const reject = Effect.fnUntraced(function* (
       refusal: NonNullable<DecisionInboxSideChatError["refusal"]>,
     ) {
-      if (unconfirmed.has(decisionItemKey(chat)))
-        return yield* new DecisionInboxSideChatError({ code: "outcome_unknown" });
-      const { record } = yield* boundCard(input, chat);
-      const state = terminalState(record);
-      return yield* new DecisionInboxSideChatError(
-        state ? { code: state } : { code: "invalid_request", refusal },
-      );
+      if (chat.latest) yield* openCard();
+      return yield* new DecisionInboxSideChatError({ code: "invalid_request", refusal });
     });
-    if (!chat.latest || chat.latest.messageId !== input.messageId)
-      return yield* reject(chat.latest ? "stale_answer" : "missing_answer");
+    if (!latest || latest.messageId !== input.messageId)
+      return yield* reject(latest ? "stale_answer" : "missing_answer");
     if (Object.hasOwn(input.rows ?? {}, "choice")) return yield* reject("invalid_answer");
-    const note = chatNote(chat.latest.words, input.delegated);
+    const note = chatNote(latest.words, input.delegated);
     if (note.length > 4000) return yield* reject("long_answer");
     const values = {
       ...input.rows,
@@ -2097,7 +2098,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         contentDigest: input.contentDigest,
       },
       undefined,
-      { ...input, words: chat.latest.words },
+      input,
     ).pipe(
       Effect.mapError((cause) => {
         const refused = (

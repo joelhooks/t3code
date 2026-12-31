@@ -120,28 +120,11 @@ export function isNonUndoableDecision(item: DecisionInboxItem) {
   );
 }
 
-function nonUndoableYesOption(item: DecisionInboxItem) {
-  if (!isNonUndoableDecision(item) || item.choices.length !== 1) return;
-  const choice = item.choices[0]!;
-  if (
-    choice.options.length !== 2 ||
-    !choice.options.some(({ label }) => optionText(label) === "no")
-  )
-    return;
-  const matches = exactOption(choice, "yes");
-  if (matches.length === 1 && optionText(matches[0]!.label) === "yes") return matches[0];
-}
-
-export function isBareYes(text: string) {
-  return optionText(text) === "yes";
-}
-
 function bareAgreement(text: string, item?: DecisionInboxItem) {
-  // The initial read only locates the card. Get and the final read both check the labels.
-  if (isBareYes(text)) return item !== undefined && !nonUndoableYesOption(item);
   const words = tokens(text);
   const phrase = words.join(" ");
   if (words.length === 1 && (neutral.has(phrase) || /^[iky]$/u.test(phrase))) {
+    // The first read locates the card. Get and the final read can check its actual labels.
     return (
       item !== undefined && !item.choices.some((choice) => exactOption(choice, text).length === 1)
     );
@@ -514,14 +497,62 @@ export function sideChatChoiceLabel(
 const affirmativeAnswer =
   /^(?:(?:we've|we have) (?:discussed|talked about) this(?: (?:so )?many (?:fucking )?times)?,? and every (?:single )?time )?(?:my|the) answer is (?:(?:still|always) )?(?:(?:fucking|definitely|absolutely|emphatically) )?yes$/u;
 
-const qualifiedPick =
-  /\b(?:once|when|after|if|unless|until|before|provided|as long as|maybe|might|probably|lets? think|think about|hold off|wait|refuse|reject|never|not|dont|or)\b/u;
+// Get and Answer must resolve the same complete message without inferring a pick
+// from a word in a discussion, an outcome or a condition.
+function nonUndoablePick(item: DecisionInboxItem, text: string) {
+  const choice = item.choices.length === 1 ? item.choices[0] : undefined;
+  const named = (name: string) => {
+    if (!choice) return;
+    const matches = exactOption(choice, name);
+    if (!matches.length) return;
+    // A numeric id can point at a different option than its position. Stop on ambiguity.
+    const position = choice.options[numberPosition(name)];
+    return matches.length === 1 && (!position || matches[0] === position) ? matches[0] : null;
+  };
+  const phrase = optionText(text);
+  const direct = named(phrase);
+  if (direct !== undefined) return direct;
+  if (delegatedPick(text, item)) return "delegated";
+  if (!choice) return;
+
+  if (affirmativeAnswer.test(phrase) || /^(?:absolutely|hell|fuck) yes$/u.test(phrase)) {
+    const yes = exactOption(choice, "yes");
+    if (
+      choice.options.length === 2 &&
+      yes.length === 1 &&
+      optionText(yes[0]!.label) === "yes" &&
+      choice.options.some(({ label }) => optionText(label) === "no")
+    )
+      return yes[0];
+    return;
+  }
+
+  const request = phrase.replace(/,? please$/u, "");
+  const polite = request.replace(/^yes, /u, "");
+  if (polite !== request && exactOption(choice, "yes").length) return;
+  const selection = polite.replace(
+    /^(?:(?:let'?s )?go with|pick|choose|select|let'?s do|i want|use|take|make it) /u,
+    "",
+  );
+  const target = selection.replace(/^(?:option|number) /u, "");
+  // A wrapper can be part of the label, as in "Use now please" for "Use now".
+  for (const name of new Set([request, polite, selection, target])) {
+    if (name === phrase) continue;
+    const option = named(name);
+    if (option !== undefined) return option;
+  }
+
+  const ordinal = /^(?:the )?(\w+) one$/u.exec(target)?.[1];
+  const position = ordinal && ordinals.includes(ordinal) ? ordinal : target;
+  const byPosition = choice.options[numberPosition(position)];
+  if (byPosition && resolveOption(choice.options, position, true) === byPosition) return byPosition;
+}
 
 export function nonUndoableAnswerGuidance(item: DecisionInboxItem, words?: string) {
   const text = words?.trim();
-  return text && (matchesPick(item, text, false) || matchesPick(item, text, true))
+  return text && nonUndoablePick(item, text)
     ? `For this answer, skip all further tools. Reply only with the chosen label in "${chatAnswerRefusals.not_undoable("<option>")}"`
-    : 'No verified pick. For an attempted answer, including hesitation or a contradiction, call no more tools. Reply exactly "Which option do you mean?"';
+    : 'No verified pick. For attempted answers or discussion of the options, including requests for details, call no more tools. Reply exactly "Which option do you mean?"';
 }
 
 export function matchesSideChatChoice(
@@ -530,49 +561,36 @@ export function matchesSideChatChoice(
   text: string,
   delegated = false,
 ) {
-  return matchesPick(item, text, delegated, values);
-}
-
-// Get checks for a clear pick. Answer also verifies the submitted id for every choice.
-function matchesPick(
-  item: DecisionInboxItem,
-  text: string,
-  delegated: boolean,
-  values?: Readonly<Record<string, string>>,
-) {
+  if (isNonUndoableDecision(item)) {
+    const pick = nonUndoablePick(item, text);
+    if (pick === "delegated") return delegated;
+    return !!pick && !delegated && pick.id === values[item.choices[0]!.key];
+  }
   const request = withdrawal(text);
   if (request && (request === "ambiguous" || delegated || request.verb === request.directive))
     return false;
-  const noUndo = isNonUndoableDecision(item);
-  const words = tokens(text);
-  if (noUndo && qualifiedPick.test(words.join(" "))) return false;
   if (delegated) return delegatedPick(text, item);
+  const words = tokens(text);
   if (words.includes("not") || words.includes("never") || /[👎❌]/u.test(text)) return false;
   if (isSideChatQuestion(text, words)) return false;
-  const yes = noUndo && words.includes("yes") && nonUndoableYesOption(item);
-  if (yes) {
-    return (
-      (isBareYes(text) || affirmativeAnswer.test(optionText(text))) &&
-      (!values || values[item.choices[0]!.key] === yes.id)
-    );
-  }
   const negativePhrase =
     /^(?:no(?!\.)|nope|nah)\b.+| (?:looks? wrong|is (?:wrong|bad|a no)|(?:drop|remove) it)$/u.test(
       optionText(text),
     );
   const target = item.choices.length === 1 ? selectionTarget(text) : undefined;
   return item.choices.every((choice) => {
-    const matches = (option: { readonly id: string } | undefined) =>
-      !!option && (!values || values[choice.key] === option.id);
+    const index = choice.options.findIndex((option) => option.id === values[choice.key]);
+    const option = choice.options[index];
+    if (!option) return false;
     const labels = exactLabelPick(choice, text);
-    if (labels && (labels.length !== 1 || !matches(labels[0]))) return false;
+    if (labels && (labels.length !== 1 || labels[0] !== option)) return false;
     if (target) {
       if (
         numberPosition(target) >= 0 ||
         (/^[a-z]$/u.test(target) && exactOption(choice, target).length)
       )
-        return matches(resolveOption(choice.options, target, true));
-      if (labels && numberPosition(optionText(labels[0]!.label)) >= 0) return false;
+        return resolveOption(choice.options, target, true) === option;
+      if (labels && numberPosition(optionText(option.label)) >= 0) return false;
     }
     // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
     if (labels) return true;
@@ -581,7 +599,7 @@ function matchesPick(
     if (!request && pickEditParts(text, item).some(({ part }) => isSideChatEditRequest(part, item)))
       return false;
     const exact = exactOption(choice, text);
-    if (exact.length) return exact.length === 1 && matches(exact[0]);
+    if (exact.length) return exact.length === 1 && exact[0] === option;
     if (target) {
       const terms = labelTerms(target);
       if (terms.some(isNumberTerm)) {
@@ -589,27 +607,16 @@ function matchesPick(
         const named = choice.options.filter(
           ({ id }, i) => optionText(id) === target || namesNumberedLabel(terms, candidates[i]!),
         );
-        if (named.length) return named.length === 1 && matches(named[0]);
+        if (named.length) return named.length === 1 && named[0] === option;
         // A unit left over from an unmatched quantity is not evidence for a pick.
         if (candidates.some((label) => label.some(isNumberTerm))) return false;
       }
     }
-    const terms = words.filter((word) => numberPosition(word) < 0);
-    const candidates = distinctOptionTerms(choice);
-    const pick = candidates.find(
-      ({ option, distinct }) => matches(option) && matchesDistinctTerms(option, distinct, terms),
-    );
-    if (!pick || !noUndo) return !!pick;
-    // Even neutral words like "ship" can name a competing option.
-    const phrase = " " + words.join(" ") + " ";
-    return !candidates.some(
-      (other, index) =>
-        other !== pick &&
-        (matchesDistinctTerms(other.option, other.distinct, terms) ||
-          mentionsOptionPosition(index, words, false) ||
-          [other.option.id, other.option.label].some((name) =>
-            phrase.includes(" " + tokens(name).join(" ") + " "),
-          )),
+    const { distinct } = distinctOptionTerms(choice)[index]!;
+    return matchesDistinctTerms(
+      option,
+      distinct,
+      words.filter((word) => numberPosition(word) < 0),
     );
   });
 }
@@ -707,7 +714,7 @@ export function readSideChatMessages(
   const queued = new Set(
     runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
   );
-  const eligible = (message: OrchestrationV2ConversationMessage) => {
+  const eligible = (message: OrchestrationV2ConversationMessage, decision?: DecisionInboxItem) => {
     const words = message === opening ? card.words : message.text;
     const trimmed = words.trim();
     const stamp = senderOf(message);
@@ -716,7 +723,9 @@ export function readSideChatMessages(
       !fromPerson(message) ||
       message.attachments.length ||
       !trimmed ||
-      (bareAgreement(trimmed, item) && !delegatedPick(trimmed)) ||
+      (bareAgreement(trimmed, decision) &&
+        !delegatedPick(trimmed) &&
+        !(decision && isNonUndoableDecision(decision) && nonUndoablePick(decision, trimmed))) ||
       DECISION_SIDE_CHAT_STARTERS.some((starter) => starter === trimmed) ||
       (message !== opening && (stamp?.typedByPerson !== true || message.context?.records.length))
     )
@@ -734,13 +743,16 @@ export function readSideChatMessages(
   };
   const latest = local.at(-1)!;
   const preceding = local.at(-2);
+  const latestFor = (decision?: DecisionInboxItem) =>
+    preceding && !(received(latest) > received(preceding)) ? undefined : eligible(latest, decision);
   return {
     project: card.project,
     itemId: card.itemId,
-    latest: preceding && !(received(latest) > received(preceding)) ? undefined : eligible(latest),
+    latest: latestFor(item),
+    latestFor,
     earlierMessageIds: () =>
       local
-        .filter((message) => received(message) < received(latest) && eligible(message))
+        .filter((message) => received(message) < received(latest) && eligible(message, item))
         .map((message) => message.id),
   };
 }

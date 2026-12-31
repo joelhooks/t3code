@@ -3136,6 +3136,13 @@ describe("decisionSideChat MCP toolkit", () => {
           { value: "hold", label: "Hold" },
         ],
       };
+      const letters = {
+        ...card,
+        choices: [
+          { value: "A", label: "A" },
+          { value: "B", label: "B" },
+        ],
+      };
       yield* Effect.gen(function* () {
         for (const [decision, words] of [
           [card, "once legal signs off, the answer is yes"],
@@ -3144,6 +3151,11 @@ describe("decisionSideChat MCP toolkit", () => {
           [card, "I refuse to accept, the answer is yes"],
           [card, "maybe use the new layout"],
           [card, "let's think about the new layout"],
+          [card, "cannot use the new layout"],
+          [card, "tell me about the new layout"],
+          [letters, "I'm rejecting B"],
+          [letters, "go with B assuming legal agrees"],
+          [release, "perhaps hold"],
           [release, "ship or hold"],
           [release, "ship and hold"],
           [release, "if the answer is yes then hold"],
@@ -3161,6 +3173,35 @@ describe("decisionSideChat MCP toolkit", () => {
           for (const { value } of decision.choices) {
             expect((yield* answer({ choice: value })).content[0], words).toMatchObject({
               text: expect.stringContaining("doesn't clearly select"),
+            });
+          }
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("accepts a whole option even when its label sounds like hesitation or agreement", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      yield* Effect.gen(function* () {
+        for (const labels of [
+          ["Approve", "Reject"],
+          ["Yes", "No"],
+          ["Wait", "Hold off"],
+          ["Before launch", "After launch"],
+          ["Maybe later", "Wait until Monday"],
+        ]) {
+          const choices = labels.map((label, index) => ({ value: String(index + 1), label }));
+          store.card = { ...store.card, reversible: null, choices };
+          for (const { value, label } of choices) {
+            store.messages.splice(0, store.messages.length, opening(label, "opening", store.card));
+            expect((yield* read()).structuredContent, label).toMatchObject({
+              words: label,
+              answerGuidance: expect.stringContaining("Got it"),
+            });
+            expect((yield* answer({ choice: value })).content[0], label).toMatchObject({
+              text: expect.stringContaining("Got it: " + label + "."),
             });
           }
         }
@@ -3259,10 +3300,10 @@ describe("decisionSideChat MCP toolkit", () => {
         for (const decision of [
           { ...card, guard: { class: "outward", specifics: "Publish the layout" } },
           { ...card, need: "approval" },
-          { ...card, choices: [...card.choices, { value: "hold", label: "Hold" }] },
+          { ...store.card, reversible: null },
         ]) {
           store.card = decision;
-          for (const words of ["yes", "Yes!"]) {
+          for (const words of ["yes", "Yes!", "No", "Approve"]) {
             store.messages.splice(0, store.messages.length, opening(words, "opening", decision));
             expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
           }
@@ -3274,6 +3315,9 @@ describe("decisionSideChat MCP toolkit", () => {
             false,
           ],
           ["pick for me", true],
+          ["I don't care, you pick", true],
+          ["I don't know, your call", true],
+          ["doesn't matter, you pick", true],
         ] as const) {
           const result = yield* pickOnCard(store, card, words, { choice: "use", delegated });
           expect(result.isError).toBe(true);
