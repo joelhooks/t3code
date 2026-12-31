@@ -33,6 +33,7 @@ const DecisionGetTool = Tool.make("decision_GetDecision_ask", {
     contentDigest: Schema.String,
     messageId: Schema.optionalKey(Schema.String),
     words: Schema.optionalKey(Schema.String),
+    answerGuidance: Schema.optionalKey(Schema.String),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

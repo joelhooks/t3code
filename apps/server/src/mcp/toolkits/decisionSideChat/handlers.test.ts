@@ -3060,23 +3060,26 @@ describe("decisionSideChat MCP toolkit", () => {
   it.live("distinguishes guarded picks from missing undoability and ineligible cards", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
-      store.messages.push(opening());
       const { reversible: _reversible, ...card } = store.card;
       const guard = { class: "money", specifics: "Charge a fee." };
       yield* Effect.gen(function* () {
-        yield* read();
         for (const decision of [
           card,
           { ...card, reversible: null },
           { ...card, reversible: { value: false } },
         ]) {
           store.card = decision;
+          store.messages.splice(0, store.messages.length, opening("Renew", "opening", decision));
+          expect((yield* read()).structuredContent).toMatchObject({
+            answerGuidance: expect.stringContaining("The desk reads this chat"),
+            words: "Renew",
+          });
           const result = yield* answer();
           expect(result.isError).toBe(true);
           expect(result.content[0]).toMatchObject({
             text: expect.stringContaining(
               JSON.stringify(
-                "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now. Tell the person that first, including why. Then show the card with decision_show.",
+                "Got it: Renew. The desk reads this chat and takes it from here. You don't need to tap anything.",
               ),
             ),
           });
@@ -3086,6 +3089,7 @@ describe("decisionSideChat MCP toolkit", () => {
           { ...card, guard, reversible: { value: true } },
         ]) {
           store.card = decision;
+          expect((yield* read()).structuredContent).not.toHaveProperty("answerGuidance");
           expect((yield* answer()).content[0]).toMatchObject({
             text: expect.stringContaining(
               JSON.stringify(
@@ -3100,12 +3104,84 @@ describe("decisionSideChat MCP toolkit", () => {
           { ...card, choices: [] },
         ]) {
           store.card = decision;
+          expect((yield* read()).structuredContent).not.toHaveProperty("answerGuidance");
           expect((yield* answer()).content[0]).toMatchObject({
             text: expect.stringContaining(
               "Nothing was recorded. Only reversible decisions with choices can be answered here.",
             ),
           });
         }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("acknowledges only the current person's verified choice without submitting it", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = {
+        ...store.card,
+        reversible: { value: false },
+        choices: [
+          { value: "use", label: "Yes" },
+          { value: "keep", label: "No" },
+        ],
+      };
+      yield* Effect.gen(function* () {
+        for (const [words, delegated] of [
+          ["yes", false],
+          [
+            "we've discussed this so many fucking times, and every single time the answer is fucking yes",
+            false,
+          ],
+          ["pick for me", true],
+        ] as const) {
+          const result = yield* pickOnCard(store, card, words, { choice: "use", delegated });
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining(
+              JSON.stringify(
+                "Got it: Yes. The desk reads this chat and takes it from here. You don't need to tap anything.",
+              ),
+            ),
+          });
+        }
+        store.card = card;
+        store.messages.splice(0, store.messages.length, opening("yes", "opening", card));
+        const pick = (choice = "use") => answer({ choice });
+        const expectReason = (
+          result: Effect.Success<ReturnType<typeof answer>>,
+          reason: string,
+        ) => {
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({ text: expect.stringContaining(reason) });
+          expect(result.content[0]).not.toMatchObject({ text: expect.stringContaining("Got it:") });
+        };
+        expectReason(yield* pick(), "card or message changed");
+        expect((yield* read()).structuredContent).toMatchObject({
+          words: "yes",
+          messageId: "opening",
+        });
+        expectReason(yield* pick("invalid"), "doesn't match the choices");
+        expectReason(yield* pick("keep"), "doesn't clearly select");
+        store.messages[0] = opening("Yes!", "opening", card);
+        expectReason(yield* pick(), "card or message changed");
+        store.messages[0] = opening("yes", "opening", card);
+        store.card = { ...card, contentChangedAt: START + 3 };
+        expectReason(yield* pick(), "card or message changed");
+        expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+        store.card = { ...card, state: "answered" };
+        expectUnchanged(yield* pick(), "answered");
+        store.card = { ...card, state: "closed" };
+        expectUnchanged(yield* pick(), "closed");
+        store.card = card;
+        store.messages.push(human("yes", "relay", 2, false));
+        const unverified = (yield* read()).structuredContent;
+        expect(unverified).not.toHaveProperty("messageId");
+        expect(unverified).toMatchObject({
+          answerGuidance: expect.stringContaining("Which option do you mean?"),
+        });
+        expectReason(yield* answer({ messageId: "relay", choice: "use" }), "couldn't verify");
         expect(store.submissions).toEqual([]);
       }).pipe(Effect.provide(chatServer(store)));
     }),

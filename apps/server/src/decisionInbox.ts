@@ -84,6 +84,7 @@ import {
   decisionItemKey,
   findAnsweredDecisionEntry,
   findPendingDecisionEntry,
+  nonUndoableAnswerGuidance,
   normalizeDecisionInbox,
   readIsoTime,
   type DecisionInboxPendingLogEntry,
@@ -102,9 +103,11 @@ import {
 import {
   boundTo,
   currentSideChatTerms,
+  isNonUndoableDecision,
   isSideChatCloseRequest,
   isSideChatQuestion,
   matchesSideChatChoice,
+  sideChatChoiceLabel,
   namesSideChatEdit,
   matchesSideChatEdit,
   matchesSideChatTakeBackEdit,
@@ -201,9 +204,11 @@ class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("Decisio
     "not_undoable",
     "unclear_answer",
   ]),
+  choiceLabel: Schema.optional(Schema.String),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {
   override get message(): string {
+    if (this.reason === "not_undoable") return chatAnswerRefusals.not_undoable(this.choiceLabel);
     if (this.reason !== "thread" && this.reason !== "guarded")
       return chatAnswerRefusals[this.reason];
     return this.reason === "guarded"
@@ -274,6 +279,7 @@ export class DecisionInbox extends Context.Service<
         readonly contentDigest: string;
         readonly messageId?: string;
         readonly words?: string;
+        readonly answerGuidance?: string;
       },
       DecisionInboxSideChatError
     >;
@@ -1583,8 +1589,6 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         return yield* new DecisionChatError({ reason: "guarded" });
       if (record.need !== "decision" || item.choices.length === 0)
         return yield* new DecisionChatError({ reason: "ineligible_answer" });
-      if (record.reversible?.value !== true)
-        return yield* new DecisionChatError({ reason: "not_undoable" });
       const ids = yield* chatIds(sideChat.threadId, sideChat.messageId);
       if (
         !record.contentDigest ||
@@ -1660,13 +1664,22 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           current.latest?.messageId !== messageId ||
           !currentSideChatTerms(item, source.record, current.latest) ||
           !request.submissionKey ||
-          !(yield* matchesRead(request.submissionKey, current.latest.words)) ||
+          !(yield* matchesRead(
+            request.submissionKey,
+            current.latest.words,
+            source.record.reversible?.value === true ? undefined : source,
+          )) ||
           chatNote(current.latest.words, delegated) !== request.note
         ) {
           return yield* new DecisionInboxStaleError({ itemId });
         }
         if (!matchesSideChatChoice(item, request.values, current.latest.words.trim(), delegated))
           return yield* new DecisionChatError({ reason: "unclear_answer" });
+        if (source.record.reversible?.value !== true)
+          return yield* new DecisionChatError({
+            reason: "not_undoable",
+            choiceLabel: sideChatChoiceLabel(item, request.values),
+          });
         saidInChat = { threadId, messageId, delegated };
       }
       const submit = source.client.submitDecision({
@@ -1792,13 +1805,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       );
     }
     if (!sideChat) return response;
-    const recordedChoice = item.choices
-      .map(({ key, label, options }) => {
-        const option = options.find(({ id }) => id === request.values[key])!;
-        return key === "choice" ? option.label : label + ": " + option.label;
-      })
-      .join(", ");
-    return { ...response, recordedChoice };
+    return { ...response, recordedChoice: sideChatChoiceLabel(item, request.values) };
   });
   const answer: DecisionInbox["Service"]["answer"] = (request, principal) =>
     mutationLock.withPermits(1)(answerUnlocked(request, principal));
@@ -2007,8 +2014,17 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     const chat = yield* readChat(input.threadId, decision).pipe(
       Effect.orElseSucceed(() => undefined),
     );
+    // A non-undoable pick can be acknowledged directly from Get, without a subsequent submit.
+    const needsGuidance =
+      isNonUndoableDecision(decision) &&
+      record.need === "decision" &&
+      !terminalState(record) &&
+      !record.closing;
     const latest =
-      chat?.itemId === decision.itemId && chat.project === decision.project
+      chat?.itemId === decision.itemId &&
+      chat.project === decision.project &&
+      chat.latest &&
+      (!needsGuidance || currentSideChatTerms(decision, record, chat.latest))
         ? chat.latest
         : undefined;
     if (latest) {
@@ -2025,6 +2041,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return {
       decision,
       contentDigest: decision.contentDigest ?? hashDecisionContent(decision),
+      ...(needsGuidance ? { answerGuidance: nonUndoableAnswerGuidance(!!latest) } : {}),
       ...(latest ? { messageId: latest.messageId, words: latest.words } : {}),
     };
   });
@@ -2069,13 +2086,16 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       input,
     ).pipe(
       Effect.mapError((cause) => {
-        const refused = (refusal: NonNullable<DecisionInboxSideChatError["refusal"]>) =>
-          new DecisionInboxSideChatError({ code: "invalid_request", refusal, cause });
+        const refused = (
+          refusal: NonNullable<DecisionInboxSideChatError["refusal"]>,
+          choiceLabel?: string,
+        ) =>
+          new DecisionInboxSideChatError({ code: "invalid_request", refusal, choiceLabel, cause });
         switch (cause._tag) {
           case "DecisionChatError":
             return cause.reason === "thread"
               ? new DecisionInboxSideChatError({ code: "decision_mismatch", cause })
-              : refused(cause.reason);
+              : refused(cause.reason, cause.choiceLabel);
           case "DecisionInboxGuardError":
             return refused("guarded");
           case "DecisionInboxAnswerInvalidError":

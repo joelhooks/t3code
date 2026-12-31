@@ -37,9 +37,11 @@ const decisionState = (error: DecisionInboxSideChatError) =>
     ? error.message + " The card's current state is unknown."
     : error.message;
 
-export const answerFailure = (error: DecisionInboxSideChatError) =>
-  new OrchestratorMcpFailure({
-    code: toMcpFailure(error).code,
+export const answerFailure = (error: DecisionInboxSideChatError) => {
+  const failure = toMcpFailure(error);
+  if (error.code === "invalid_request" && error.refusal === "not_undoable") return failure;
+  return new OrchestratorMcpFailure({
+    code: failure.code,
     message:
       error.code === "outcome_unknown" || error.code === "unavailable"
         ? decisionState(error) + " Say the result is unknown and call decision_show."
@@ -48,6 +50,7 @@ export const answerFailure = (error: DecisionInboxSideChatError) =>
           " Tell the person that first, including why. Then show the card with decision_show." +
           (error.refusal === "guarded" ? " Point to its Inbox button." : ""),
   });
+};
 
 const editFailure = (error: DecisionInboxSideChatError) => {
   const message =

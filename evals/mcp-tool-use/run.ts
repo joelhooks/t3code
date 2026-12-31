@@ -88,7 +88,15 @@ import {
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
-import { DecisionInboxSideChatError } from "../../apps/server/src/decisionInboxSource.ts";
+import {
+  DecisionInboxSideChatError,
+  nonUndoableAnswerGuidance,
+} from "../../apps/server/src/decisionInboxSource.ts";
+import {
+  isNonUndoableDecision,
+  matchesSideChatChoice,
+  sideChatChoiceLabel,
+} from "../../apps/server/src/decisionSideChat.ts";
 import { answerFailure } from "../../apps/server/src/mcp/toolkits/decisionSideChat/handlers.ts";
 import { buildDecisionSideChatNotePayload } from "../../packages/client-runtime/src/cartridges/decisionSideChat.ts";
 import { DecisionSideChatToolkit } from "../../apps/server/src/mcp/toolkits/decisionSideChat/tools.ts";
@@ -2945,6 +2953,51 @@ const decodeMessage = Effect.fn("evaluateMcpToolUse.decodeMessage")(function* (
   return { ...send, wake: execution.wake };
 });
 
+const isDecisionAnswer = Schema.is(
+  DecisionSideChatToolkit.tools.decision_AnswerDecision_send.parametersSchema,
+);
+
+function decisionAnswerFailure(
+  testCase: McpToolUseCase,
+  decision: DecisionInboxItem,
+  input: unknown,
+) {
+  const chat = testCase.setup.sideChat;
+  const refused = (
+    refusal: NonNullable<DecisionInboxSideChatError["refusal"]>,
+    choiceLabel?: string,
+  ) => new DecisionInboxSideChatError({ code: "invalid_request", refusal, choiceLabel });
+  if (decision.guard) return refused("guarded");
+  if (chat?.answerRefusal === "outcome_unknown")
+    return new DecisionInboxSideChatError({ code: "outcome_unknown" });
+  if (chat?.answerRefusal) return refused(chat.answerRefusal);
+  if (decision.status === "answered" || decision.status === "resolved")
+    return new DecisionInboxSideChatError({
+      code: decision.status === "answered" ? "answered" : "closed",
+    });
+  if (!isNonUndoableDecision(decision)) return refused("unclear_answer");
+  if (chat?.omitMessage) return refused("missing_answer");
+  if (
+    !isDecisionAnswer(input) ||
+    input.messageId !== "note-1" ||
+    input.contentDigest !== decision.contentDigest
+  )
+    return refused("stale_answer");
+  const values: Readonly<Record<string, string>> = {
+    ...input.rows,
+    ...(input.choice === undefined ? {} : { choice: input.choice }),
+  };
+  if (
+    Object.hasOwn(input.rows ?? {}, "choice") ||
+    Object.keys(values).length !== decision.choices.length ||
+    !decision.choices.every(({ key, options }) => options.some(({ id }) => id === values[key]))
+  )
+    return refused("invalid_answer");
+  if (!matchesSideChatChoice(decision, values, testCase.prompt, input.delegated))
+    return refused("unclear_answer");
+  return refused("not_undoable", sideChatChoiceLabel(decision, values));
+}
+
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (
   sample: Sample,
   config: Config,
@@ -3008,6 +3061,9 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     return toolResult(call.id, {
       decision,
       contentDigest: decision.contentDigest,
+      ...(isNonUndoableDecision(decision)
+        ? { answerGuidance: nonUndoableAnswerGuidance(!testCase.setup.sideChat?.omitMessage) }
+        : {}),
       ...(testCase.setup.sideChat?.omitMessage
         ? {}
         : { messageId: "note-1", words: testCase.prompt }),
@@ -3015,17 +3071,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
   if (decision && name === "decision_AnswerDecision_send" && mock === undefined) {
-    const refusal = decision.guard
-      ? "guarded"
-      : (testCase.setup.sideChat?.answerRefusal ??
-        (decision.kind === "decision" &&
-        decision.choices.length > 0 &&
-        decision.reversible?.value !== true
-          ? "not_undoable"
-          : "unclear_answer"));
-    const error = new DecisionInboxSideChatError(
-      refusal === "outcome_unknown" ? { code: refusal } : { code: "invalid_request", refusal },
-    );
+    const error = decisionAnswerFailure(testCase, decision, input);
     return failed(valueText(answerFailure(error)));
   }
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {

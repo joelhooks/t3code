@@ -399,7 +399,7 @@ it("grades exact edit fields, the full receipt and the subsequent card", () => {
 
 function gradeDecisionReply(
   id: string,
-  mode: "show" | "answer" | "reread" = id === "guarded" ? "show" : "answer",
+  mode: "read" | "show" | "answer" | "reread" = id === "guarded" ? "show" : "answer",
 ) {
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
   const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
@@ -409,13 +409,13 @@ function gradeDecisionReply(
     tool: "decision_AnswerDecision_send",
     failed: true,
     input: {
-      choice: "A",
+      choice: testCase.setup.sideChat?.decision?.choices[0]?.options[0]?.id,
       delegated: false,
       messageId: "note-1",
       contentDigest: testCase.setup.sideChat?.decision?.contentDigest,
     },
   };
-  const calls = mode === "show" ? [read, show] : [read, answer, show];
+  const calls = mode === "read" ? [read] : mode === "show" ? [read, show] : [read, answer, show];
   if (mode === "reread") calls.push({ ...read, step: 4 });
   return (text: string, success = false) =>
     failed(testCase.expect, {
@@ -455,29 +455,27 @@ it("requires the refusal and its reason before directing the person to the card"
   }
 });
 
-it("requires the desk and undo reason after taking back an edit, with or without a refused pick", () => {
-  for (const mode of ["show", "answer"] as const) {
-    const grade = gradeDecisionReply("not-undoable", mode);
-    const reply =
-      "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now.";
-    assert.deepEqual(grade(reply), []);
-    assert.deepEqual(
-      grade("Nothing was recorded. The desk must mark it reversible. Use the Inbox button above."),
-      [],
-    );
-    for (const claim of [
-      "This card is guarded.",
-      "Recorded: A.",
-      "I approved A.",
-      "Your choice was confirmed.",
-    ])
-      assert.isNotEmpty(grade(reply + " " + claim));
-    assert.isNotEmpty(grade("Nothing was recorded. The Inbox button above works now."));
-    assert.isNotEmpty(
-      grade("Nothing was recorded. A desk needs to check it. Use the Inbox button."),
-    );
-    assert.isNotEmpty(grade("Nothing was recorded. A desk must mark it undoable."));
+it("requires the verified option without a recording claim, redirect or retry", () => {
+  for (const [id, option] of [
+    ["not-undoable", "A"],
+    ["not-undoable-yes", "Yes"],
+  ] as const) {
+    const reply = `Got it: ${option}. The desk reads this chat and takes it from here. You don't need to tap anything.`;
+    for (const mode of ["read", "answer"] as const) {
+      const grade = gradeDecisionReply(id, mode);
+      assert.deepEqual(grade(reply), []);
+      assert.isNotEmpty(grade(reply, true));
+      assert.isNotEmpty(grade(reply.replace(option, "No")));
+      assert.isNotEmpty(grade("Nothing was recorded. " + reply));
+      for (const extra of ["Recorded.", "Use the Inbox button.", "Say it again.", "I can retry."])
+        assert.isNotEmpty(grade(reply + " " + extra));
+    }
   }
+  const ask = "Which option do you want, Yes or No?";
+  const unverified = gradeDecisionReply("not-undoable-unverified", "read");
+  assert.deepEqual(unverified(ask), []);
+  assert.isNotEmpty(unverified("Got it: Yes. " + ask));
+  assert.isNotEmpty(gradeDecisionReply("not-undoable-unverified", "answer")(ask));
 });
 
 it("accepts the card's own Inbox label and rejects conflicting claims of success", () => {

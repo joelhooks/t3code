@@ -352,6 +352,35 @@ it("rejects invisible characters and line breaks in new or changed fields", () =
   expect(matchesSideChatEdit(item, { facts: [...facts, kept] }, "remove Cost")).toBe(false);
 });
 
+it("only treats a plain or emphatic yes as the Yes option on an unguarded decision without undo", () => {
+  const options = [
+    { id: "use", label: "Yes", outcome: "Use the layout." },
+    { id: "keep", label: "No", outcome: "Keep the layout." },
+  ];
+  const question = { ...editable.choices[0], options };
+  const card = { ...editable, choices: [question] };
+  for (const words of [
+    "yes",
+    "Yes!",
+    "we've discussed this so many fucking times, and every single time the answer is fucking yes",
+  ]) {
+    expect(matchesSideChatChoice(card, { choice: "use" }, words), words).toBe(true);
+    expect(matchesSideChatChoice(card, { choice: "keep" }, words), words).toBe(false);
+    for (const other of [
+      { ...card, reversible: { value: true, why: "Editable" } },
+      { ...card, guard: { class: "outward", specifics: "Publish the layout" } },
+      { ...card, kind: "approval" },
+      { ...card, choices: [{ ...question, options: [...options, ...choice.options] }] },
+    ] as const) {
+      expect(matchesSideChatChoice(other, { choice: "use" }, words), words).toBe(false);
+    }
+  }
+  for (const words of ["yes?", "not yes", "yes or no", "if we agree, the answer is yes"]) {
+    expect(matchesSideChatChoice(card, { choice: "use" }, words), words).toBe(false);
+  }
+  expect(matchesSideChatChoice(editable, { choice: "hold" }, "hold or wait")).toBe(false);
+});
+
 it("requires a complete selection when only the number identifies an option", () => {
   const picks = (words: string) =>
     editable.choices[0].options

@@ -109,11 +109,34 @@ function exactOption(choice: DecisionInboxItem["choices"][number], text: string)
   );
 }
 
+export function isNonUndoableDecision(item: DecisionInboxItem) {
+  return (
+    item.kind === "decision" &&
+    !item.guard &&
+    item.reversible?.value !== true &&
+    item.choices.length > 0 &&
+    (item.status === "open" || item.status === "deferred")
+  );
+}
+
+function nonUndoableYesOption(item: DecisionInboxItem) {
+  if (!isNonUndoableDecision(item) || item.choices.length !== 1) return;
+  const choice = item.choices[0]!;
+  if (
+    choice.options.length !== 2 ||
+    !choice.options.some(({ label }) => optionText(label) === "no")
+  )
+    return;
+  const matches = exactOption(choice, "yes");
+  if (matches.length === 1 && optionText(matches[0]!.label) === "yes") return matches[0];
+}
+
 function bareAgreement(text: string, item?: DecisionInboxItem) {
+  // The initial read only locates the card. Get and the final read both check the labels.
+  if (optionText(text) === "yes") return item !== undefined && !nonUndoableYesOption(item);
   const words = tokens(text);
   const phrase = words.join(" ");
   if (words.length === 1 && (neutral.has(phrase) || /^[iky]$/u.test(phrase))) {
-    // The first read locates the card. Get and the final read can check its actual labels.
     return (
       item !== undefined && !item.choices.some((choice) => exactOption(choice, text).length === 1)
     );
@@ -471,6 +494,18 @@ function namesNumberedLabel(terms: readonly string[], label: readonly string[]) 
   return next === terms.length;
 }
 
+export function sideChatChoiceLabel(
+  item: DecisionInboxItem,
+  values: Readonly<Record<string, string>>,
+) {
+  return item.choices
+    .map(({ key, label, options }) => {
+      const option = options.find(({ id }) => id === values[key])!;
+      return key === "choice" ? option.label : label + ": " + option.label;
+    })
+    .join(", ");
+}
+
 export function matchesSideChatChoice(
   item: DecisionInboxItem,
   values: Readonly<Record<string, string>>,
@@ -484,6 +519,20 @@ export function matchesSideChatChoice(
   const words = tokens(text);
   if (words.includes("not") || words.includes("never") || /[👎❌]/u.test(text)) return false;
   if (isSideChatQuestion(text, words)) return false;
+  const normalized = optionText(text);
+  if (
+    normalized === "yes" ||
+    /(?:^|, (?:and )?(?:every (?:single )?time )?)(?:my|the) answer is (?:fucking )?yes$/u.test(
+      normalized,
+    )
+  ) {
+    const yes = nonUndoableYesOption(item);
+    return (
+      !!yes &&
+      !/\b(?:no|maybe|if|unless|or)\b/u.test(normalized) &&
+      values[item.choices[0]!.key] === yes.id
+    );
+  }
   const negativePhrase =
     /^(?:no(?!\.)|nope|nah)\b.+| (?:looks? wrong|is (?:wrong|bad|a no)|(?:drop|remove) it)$/u.test(
       optionText(text),
@@ -523,11 +572,15 @@ export function matchesSideChatChoice(
         if (candidates.some((label) => label.some(isNumberTerm))) return false;
       }
     }
-    const { distinct } = distinctOptionTerms(choice)[index]!;
-    return matchesDistinctTerms(
-      option,
-      distinct,
-      words.filter((word) => numberPosition(word) < 0),
+    const candidates = distinctOptionTerms(choice);
+    const terms = words.filter((word) => numberPosition(word) < 0);
+    if (!matchesDistinctTerms(option, candidates[index]!.distinct, terms)) return false;
+    return (
+      !isNonUndoableDecision(item) ||
+      !candidates.some(
+        (other) =>
+          other.option !== option && matchesDistinctTerms(other.option, other.distinct, terms),
+      )
     );
   });
 }

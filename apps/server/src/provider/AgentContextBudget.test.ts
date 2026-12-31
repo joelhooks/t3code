@@ -24,6 +24,7 @@ import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
+import { chatAnswerRefusals } from "../decisionInboxSource.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
@@ -340,6 +341,12 @@ const codexAdditionalContext = () =>
     .join("");
 
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
+  it("keeps decision-specific reply text out of shared provider prompts", () => {
+    const reply = chatAnswerRefusals.not_undoable("<option>");
+    expect(claudeSystemAppend()).not.toContain(reply);
+    expect(codexAdditionalContext()).not.toContain(reply);
+  });
+
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
     "only t3_background_wait, request_secret, request_root_command, and send_to_user ask Claude Code to load them up front",

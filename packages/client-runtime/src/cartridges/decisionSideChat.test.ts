@@ -79,6 +79,12 @@ describe("decisionSideChat", () => {
   it("vouches only for an entire note from the field, without the decision reference", () => {
     const item = makeItem();
     const empty = initialDecisionAnswerDraft(item);
+    for (const source of ["editor", "unverified"] as const) {
+      const yes = decisionNoteSend(editDecisionNote(empty, "yes", source));
+      expect(decisionSideChatNote(item, yes, false)).toEqual(
+        source === "editor" ? { text: "yes", typedByPerson: true } : { text: "yes" },
+      );
+    }
     for (const source of ["editor", "dictation"] as const) {
       const note = decisionNoteSend(editDecisionNote(empty, "  please proceed  ", source));
       expect(decisionSideChatNote(item, note, false)).toEqual({

@@ -513,8 +513,10 @@ it.effect("caps the side chat context block without summarizing discarded parent
     );
     assert.include(
       context,
-      "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now.",
+      "Got it: <option>. The desk reads this chat and takes it from here. You don't need to tap anything.",
     );
+    assert.include(context, "ask which option in one short question");
+    assert.notInclude(context, "Nothing was recorded. Got it:");
     assert.isBelow(summarizedItems, parentItems.length);
 
     assert.include(context, "- Earlier items truncated.");
