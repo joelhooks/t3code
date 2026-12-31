@@ -647,6 +647,28 @@ const make = Effect.gen(function* () {
       : Effect.void,
   );
 
+  const isEnglish = (language: string | undefined) =>
+    language?.split(/[-_]/, 1)[0]?.toLowerCase() === "en";
+
+  // Only a recording carries the client's cleanup and language preferences. Auto detection
+  // can justify loading the model, but never authorizes an edit to the final transcript.
+  const prepareCleanup = (
+    options: SpeechTranscriptionOptions,
+    definition: SpeechModel,
+    language: string,
+    translateToEnglish: boolean,
+  ) => {
+    const mayBeEnglish =
+      translateToEnglish ||
+      isEnglish(language) ||
+      (language === "auto" && definition.languages.some(isEnglish));
+    if (!mayBeEnglish || speechCleanupStyle(options) === "off") return Effect.void;
+    return cleanupTagger.prepare.pipe(
+      Effect.forkIn(scope, { startImmediately: true }),
+      Effect.asVoid,
+    );
+  };
+
   // English final transcripts go through the cleanup tagger when it is installed and answers
   // in time; anything else keeps the word-list filler removal.
   const finalizeTranscript = Effect.fn("SpeechService.finalizeTranscript")(function* (
@@ -659,7 +681,7 @@ const make = Effect.gen(function* () {
     const style = speechCleanupStyle(options);
     if (style === "off") return text.trim();
     const cue = options.speechCorrectionWord?.trim() ?? "";
-    if (language?.split(/[-_]/, 1)[0]?.toLowerCase() === "en") {
+    if (isEnglish(language)) {
       const cleaned = yield* cleanupTagger.clean({
         text,
         style: style === "casual" ? "casual" : "prose",
@@ -768,6 +790,7 @@ const make = Effect.gen(function* () {
               options.speechTranslateToEnglish &&
               definition.supportsTranslation &&
               language !== "en";
+            yield* prepareCleanup(options, definition, language, translateToEnglish);
             const loaded = yield* Effect.tryPromise({
               try: (signal) =>
                 loadModel(
@@ -915,6 +938,14 @@ const make = Effect.gen(function* () {
     const definition = selectedModel(settings);
     if (downloading?.modelId === definition.id) return yield* new SpeechBusyError({ operation });
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);
+    const translatesToEnglish = (
+      capabilities: Pick<SpeechModel, "supportsStreaming" | "supportsTranslation">,
+    ) =>
+      options.speechTranslateToEnglish &&
+      !capabilities.supportsStreaming &&
+      capabilities.supportsTranslation &&
+      language !== "en";
+    yield* prepareCleanup(options, definition, language, translatesToEnglish(definition));
     const customWords = normalizeSpeechCustomWords(options.speechCustomWords).terms;
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
     let correct: (text: string) => string = (text) => text;
@@ -938,11 +969,7 @@ const make = Effect.gen(function* () {
       : undefined;
     let nativeOptions: Parameters<LoadedModel["begin"]>[0] = { timestamps: "none" };
     const beginStream = async () => {
-      translateToEnglish =
-        options.speechTranslateToEnglish &&
-        !streamModel.supportsStreaming &&
-        streamModel.supportsTranslation &&
-        language !== "en";
+      translateToEnglish = translatesToEnglish(streamModel);
       const vocabulary =
         streamModel.supportsVocabulary && !translateToEnglish && recognitionWords.length
           ? recognitionWords

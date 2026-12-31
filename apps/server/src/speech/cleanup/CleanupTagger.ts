@@ -57,6 +57,8 @@ export class SpeechCleanupInstallError extends Schema.TaggedError<SpeechCleanupI
 export class SpeechCleanupTagger extends Context.Service<
   SpeechCleanupTagger,
   {
+    /** Starts loading an installed model without waiting for it or starting a download. */
+    readonly prepare: Effect.Effect<void>;
     /**
      * Removes fillers, false starts and spoken corrections and fixes punctuation, casing and
      * numbers without rewriting words. Undefined when the model is not installed yet (this
@@ -250,6 +252,14 @@ const make = Effect.gen(function* () {
     return pending;
   };
 
+  const prepare = Effect.gen(function* () {
+    if (loading || now() < retryAt) return;
+    // A recording can end and release the model while the install check is reading the disk.
+    const current = generation;
+    if (!(yield* isInstalled) || current !== generation || now() < retryAt) return;
+    void acquire();
+  });
+
   const release = Effect.promise(async () => {
     generation += 1;
     stopLoad?.abort();
@@ -291,7 +301,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return SpeechCleanupTagger.of({ clean, release });
+  return SpeechCleanupTagger.of({ prepare, clean, release });
 });
 
 export const layer = Layer.effect(SpeechCleanupTagger, make);

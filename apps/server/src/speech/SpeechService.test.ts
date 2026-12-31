@@ -2,6 +2,8 @@ import { expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Deferred from "effect/Deferred";
 import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
@@ -10,8 +12,10 @@ import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
+import * as CleanupRuntime from "./cleanup/runtime.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import type { loadNativeSpeechModel } from "./native.ts";
@@ -70,12 +74,14 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
         }),
     }),
   );
-  // The cleanup tagger downloads a model; these tests cover the word-list fallback.
+  const prepareCleanup = vi.fn<() => Effect.Effect<void>>(() => Effect.void);
+  const releaseCleanup = vi.fn<() => void>();
   const cleanupTagger = Layer.succeed(
     SpeechCleanupTagger.SpeechCleanupTagger,
     SpeechCleanupTagger.SpeechCleanupTagger.of({
+      prepare: Effect.suspend(prepareCleanup),
       clean: () => Effect.undefined,
-      release: Effect.void,
+      release: Effect.sync(releaseCleanup),
     }),
   );
   const nativeRuntime = Layer.succeed(SpeechService.NativeSpeechRuntime, {
@@ -89,10 +95,104 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
     Layer.provideMerge(ServerSettings.layerTest({ speechModelId: initialModelId })),
     Layer.provide(NodeServices.layer),
   );
-  return { native, loadNative, download, readyModels, layer };
+  return { native, loadNative, download, readyModels, prepareCleanup, releaseCleanup, layer };
 };
 
 const pcm = () => new Uint8Array(new Float32Array([0.25]).buffer);
+
+const cleanupLayer = (files: Partial<FileSystem.FileSystem>) =>
+  SpeechCleanupTagger.layer.pipe(
+    Layer.provide(
+      FileSystem.layerNoop({
+        readFileString: () =>
+          Effect.succeed("e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce"),
+        exists: () => Effect.succeed(true),
+        ...files,
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("unexpected download")),
+      ),
+    ),
+    Layer.provide(ServerConfig.layerTest(".", { prefix: "speech-cleanup-" })),
+    Layer.provide(NodeServices.layer),
+  );
+
+it.effect("cleanup preparation never installs a missing model or restarts after release", () => {
+  const install = vi.fn(() => Effect.void);
+  const checking = Deferred.makeUnsafe<void>();
+  const checked = Deferred.makeUnsafe<void>();
+  const exists = vi.fn<() => Effect.Effect<boolean>>(() => Effect.succeed(true));
+  exists
+    .mockReturnValueOnce(Effect.succeed(false))
+    .mockReturnValueOnce(
+      Deferred.succeed(checking, undefined).pipe(
+        Effect.andThen(Deferred.await(checked)),
+        Effect.as(true),
+      ),
+    );
+  return Effect.gen(function* () {
+    using load = vi.spyOn(CleanupRuntime, "loadCleanupTagger");
+    const tagger = yield* SpeechCleanupTagger.SpeechCleanupTagger;
+    yield* tagger.prepare;
+    const preparing = yield* tagger.prepare.pipe(Effect.forkChild);
+    yield* Deferred.await(checking);
+    yield* tagger.release;
+    yield* Deferred.succeed(checked, undefined);
+    yield* Fiber.join(preparing);
+    expect(install).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(cleanupLayer({ exists, makeDirectory: install })));
+});
+
+it.effect(
+  "a cold dictation shares the pending load, keeps its deadline and discards a late worker",
+  () =>
+    Effect.gen(function* () {
+      const tagger = yield* SpeechCleanupTagger.SpeechCleanupTagger;
+      const loading = Promise.withResolvers<CleanupRuntime.CleanupTagger>();
+      using load = vi.spyOn(CleanupRuntime, "loadCleanupTagger").mockReturnValue(loading.promise);
+      yield* tagger.prepare;
+      expect(load).toHaveBeenCalledOnce();
+      const answer = yield* tagger
+        .clean({ text: "hello", asr: "parakeet", style: "prose", terms: [] })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust(CleanupRuntime.LOADING_BUDGET_MS);
+      expect(yield* Fiber.join(answer)).toBeUndefined();
+      expect(load).toHaveBeenCalledOnce();
+      yield* tagger.release;
+      expect(load.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
+      const disposed = Promise.withResolvers<void>();
+      loading.resolve({
+        clean: async () => "Hello.",
+        dispose: async () => disposed.resolve(),
+      });
+      yield* Effect.promise(() => disposed.promise);
+    }).pipe(Effect.provide(cleanupLayer({}))),
+);
+
+it.effect("a failed cleanup preparation preserves fallback and backs off before retrying", () =>
+  Effect.gen(function* () {
+    const tagger = yield* SpeechCleanupTagger.SpeechCleanupTagger;
+    const loading = Promise.withResolvers<CleanupRuntime.CleanupTagger>();
+    using load = vi
+      .spyOn(CleanupRuntime, "loadCleanupTagger")
+      .mockReturnValueOnce(loading.promise)
+      .mockResolvedValue({ clean: async () => "Hello.", dispose: async () => {} });
+    const clean = tagger.clean({ text: "hello", asr: "parakeet", style: "prose", terms: [] });
+    yield* tagger.prepare;
+    loading.reject(new Error("load failed"));
+    expect(yield* clean).toBeUndefined();
+    yield* tagger.prepare;
+    expect(load).toHaveBeenCalledOnce();
+    yield* TestClock.adjust("10 minutes");
+    yield* tagger.prepare;
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(yield* clean).toBe("Hello.");
+  }).pipe(Effect.provide(cleanupLayer({}))),
+);
 
 it("decodes a pooled Node Buffer without reading adjacent bytes", () => {
   const pool = Buffer.allocUnsafe(64);
@@ -111,7 +211,7 @@ it("accepts a recording longer than five minutes", () => {
 it.effect(
   "prepares a batch model on CPU before audio arrives and reuses it for transcription",
   () => {
-    const { native, loadNative, layer } = makeHarness();
+    const { native, loadNative, prepareCleanup, layer } = makeHarness();
     return Effect.gen(function* () {
       const speech = yield* SpeechService.SpeechService;
       yield* speech.selectModel(FALLBACK_MODEL_ID);
@@ -120,17 +220,20 @@ it.effect(
         return native;
       });
       yield* speech.prepareModel;
+      expect(prepareCleanup).not.toHaveBeenCalled();
       expect(yield* speech.status).toMatchObject({ benchmarkTier: "cpu" });
       expect(loadNative).toHaveBeenCalledTimes(1);
       expect(native.transcribe).not.toHaveBeenCalled();
       native.supportsStreaming = false;
+      const translated = {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechLanguage: "fr",
+        speechTranslateToEnglish: true,
+        speechSilenceFiltering: false,
+      };
       yield* Effect.gen(function* () {
-        const stream = yield* speech.startStream({
-          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-          speechLanguage: "fr",
-          speechTranslateToEnglish: true,
-          speechSilenceFiltering: false,
-        });
+        const stream = yield* speech.startStream(translated);
+        expect(prepareCleanup).toHaveBeenCalledOnce();
         expect(native.begin).toHaveBeenLastCalledWith(
           { timestamps: "none", language: "fr", task: "translate", targetLanguage: "en" },
           false,
@@ -138,11 +241,75 @@ it.effect(
         );
         expect(yield* stream.finish).toBe("hello");
       }).pipe(Effect.scoped);
-      expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+      expect(yield* speech.transcribe(pcm(), translated)).toBe("hello");
+      expect(prepareCleanup).toHaveBeenCalledTimes(2);
       expect(loadNative).toHaveBeenCalledTimes(1);
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect.each(["batch", "stream"])(
+  "warms cleanup alongside a cold $0 load with automatic language detection",
+  (mode) => {
+    const { native, loadNative, prepareCleanup, layer } = makeHarness(
+      MULTILINGUAL_STREAMING_MODEL_ID,
+    );
+    prepareCleanup.mockReturnValue(Effect.never);
+    const started = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<LoadedNativeModel>();
+    loadNative.mockImplementationOnce(() => {
+      started.resolve();
+      return loading.promise;
+    });
+    return Effect.gen(function* () {
+      const speech = yield* SpeechService.SpeechService;
+      const options = DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS;
+      const recording =
+        mode === "batch"
+          ? speech.transcribe(pcm(), options)
+          : speech.startStream(options).pipe(
+              Effect.flatMap((stream) => stream.finish),
+              Effect.scoped,
+            );
+      const request = yield* recording.pipe(Effect.forkChild);
+      yield* Effect.promise(() => started.promise);
+      expect(prepareCleanup).toHaveBeenCalledOnce();
+      loading.resolve(native);
+      expect(yield* Fiber.join(request)).toBe("hello");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("releases pending cleanup on a failed speech load or a disconnected stream", () => {
+  const { native, loadNative, prepareCleanup, releaseCleanup, layer } = makeHarness();
+  const started = Promise.withResolvers<AbortSignal>();
+  const loading = Promise.withResolvers<LoadedNativeModel>();
+  const disposed = Promise.withResolvers<void>();
+  native.dispose.mockImplementationOnce(async () => disposed.resolve());
+  loadNative
+    .mockRejectedValueOnce(new Error("speech load failed"))
+    .mockImplementationOnce((_path, signal) => {
+      started.resolve(signal);
+      return loading.promise;
+    });
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const options = DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS;
+    expect(yield* Effect.flip(speech.transcribe(pcm(), options))).toMatchObject({
+      _tag: "SpeechOperationError",
+    });
+    expect(prepareCleanup).toHaveBeenCalledOnce();
+    expect(releaseCleanup).toHaveBeenCalledOnce();
+    const request = yield* speech.startStream(options).pipe(Effect.scoped, Effect.forkChild);
+    const signal = yield* Effect.promise(() => started.promise);
+    yield* Fiber.interrupt(request);
+    expect(signal.aborted).toBe(true);
+    expect(prepareCleanup).toHaveBeenCalledTimes(2);
+    expect(releaseCleanup).toHaveBeenCalledTimes(2);
+    loading.resolve(native);
+    yield* Effect.promise(() => disposed.promise);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("reports a linked path that holds no catalog model", () => {
   const { layer } = makeHarness();
@@ -599,15 +766,22 @@ it.effect("matches straight and curly apostrophes in exact dictionary entries", 
 });
 
 it.effect("unloads after the chosen idle period and reloads on the next recording", () => {
-  const { native, loadNative, layer } = makeHarness();
+  const { native, loadNative, prepareCleanup, releaseCleanup, layer } = makeHarness();
   return Effect.gen(function* () {
     const speech = yield* SpeechService.SpeechService;
     yield* speech.updateModelUnloadTimeout("min_2");
     yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+    yield* speech.transcribe(pcm(), {
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechCleanupStyle: "off",
+    });
+    expect(prepareCleanup).toHaveBeenCalledOnce();
     yield* TestClock.adjust(2 * 60_000 - 1);
     expect(native.dispose).not.toHaveBeenCalled();
+    expect(releaseCleanup).not.toHaveBeenCalled();
     yield* TestClock.adjust(1);
     expect(native.dispose).toHaveBeenCalledOnce();
+    expect(releaseCleanup).toHaveBeenCalledOnce();
     expect(yield* speech.status).toMatchObject({ modelLoadState: "unloaded" });
     yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
     expect(loadNative).toHaveBeenCalledTimes(2);
@@ -652,7 +826,7 @@ it.effect.each([
 ])(
   "batch and stream filler removal: $text (cue: $cue, remove: $remove)",
   ({ cue, remove, style, language = "en", text, expected }) => {
-    const { native, layer } = makeHarness(MULTILINGUAL_STREAMING_MODEL_ID);
+    const { native, prepareCleanup, layer } = makeHarness(MULTILINGUAL_STREAMING_MODEL_ID);
     return Effect.gen(function* () {
       const speech = yield* SpeechService.SpeechService;
       const options = {
@@ -667,6 +841,9 @@ it.effect.each([
       native.finish.mockResolvedValueOnce(text);
       expect(yield* speech.transcribe(pcm(), options)).toBe(expected);
       const stream = yield* speech.startStream(options);
+      expect(prepareCleanup).toHaveBeenCalledTimes(
+        language === "en" && remove && style !== "off" ? 2 : 0,
+      );
       expect(yield* stream.finish).toBe(expected);
     }).pipe(Effect.scoped, Effect.provide(layer));
   },
