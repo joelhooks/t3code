@@ -82,6 +82,7 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const clock = yield* Clock.Clock;
   const scope = yield* Effect.scope;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const now = () => clock.currentTimeMillisUnsafe();
   const directory = path.join(config.stateDir, "speech", "cleanup");
   const folder = path.join(directory, "tagger-3");
@@ -93,6 +94,7 @@ const make = Effect.gen(function* () {
   let loading: Promise<CleanupTagger> | undefined;
   let loaded: CleanupTagger | undefined;
   let stopLoad: AbortController | undefined;
+  let draining: Promise<void> | undefined;
 
   const isInstalled = Effect.gen(function* () {
     if (installed) return true;
@@ -222,17 +224,35 @@ const make = Effect.gen(function* () {
   });
 
   const acquire = () => {
+    if (draining) return Promise.resolve(undefined);
     if (loading) return loading;
     const current = generation;
     const controller = new AbortController();
     stopLoad = controller;
     const pending: Promise<CleanupTagger> = loadCleanupTagger(folder, import.meta.url, {
       signal: controller.signal,
-      // A worker that dies after loading is dropped so the next dictation loads a new one.
-      onExit: () => {
-        if (loading !== pending || loaded === undefined) return;
+      onDraining: (grace) => {
+        if (stopLoad !== controller) return;
         loading = undefined;
         loaded = undefined;
+        draining = grace;
+        void grace.then(() => {
+          if (draining === grace)
+            runFork(
+              Effect.logWarning(
+                "Speech cleanup worker is stuck. Using word-list cleanup until it exits.",
+              ),
+            );
+        });
+      },
+      onExit: () => {
+        if (stopLoad !== controller) return;
+        stopLoad = undefined;
+        draining = undefined;
+        if (loaded) {
+          loading = undefined;
+          loaded = undefined;
+        }
       },
     }).then(async (tagger) => {
       if (current !== generation) {
@@ -253,7 +273,7 @@ const make = Effect.gen(function* () {
   };
 
   const prepare = Effect.gen(function* () {
-    if (loading || now() < retryAt) return;
+    if (loading || draining || now() < retryAt) return;
     // A recording can end and release the model while the install check is reading the disk.
     const current = generation;
     if (!(yield* isInstalled) || current !== generation || now() < retryAt) return;
@@ -262,12 +282,11 @@ const make = Effect.gen(function* () {
 
   const release = Effect.promise(async () => {
     generation += 1;
-    stopLoad?.abort();
-    stopLoad = undefined;
     const tagger = loaded;
+    stopLoad?.abort();
     loading = undefined;
     loaded = undefined;
-    await tagger?.dispose().catch(() => undefined);
+    await (draining ?? tagger?.dispose().catch(() => undefined));
   });
 
   yield* Effect.addFinalizer(() => release);
@@ -284,7 +303,7 @@ const make = Effect.gen(function* () {
       return yield* Effect.promise(() =>
         acquire()
           .then((tagger) =>
-            tagger.clean(text, {
+            tagger?.clean(text, {
               asr,
               style,
               terms,

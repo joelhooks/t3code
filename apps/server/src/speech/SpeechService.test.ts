@@ -1,4 +1,5 @@
-import { expect, vi } from "vite-plus/test";
+import * as NodeEvents from "node:events";
+import { expect, onTestFinished, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,7 @@ import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech"
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
+import { OUTPUTS } from "./cleanup/config.ts";
 import * as CleanupRuntime from "./cleanup/runtime.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
@@ -119,6 +121,115 @@ const cleanupLayer = (files: Partial<FileSystem.FileSystem>) =>
     Layer.provide(ServerConfig.layerTest(".", { prefix: "speech-cleanup-" })),
     Layer.provide(NodeServices.layer),
   );
+
+const cleanupWorker = () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const worker = Object.assign(new NodeEvents.EventEmitter(), {
+    unref: vi.fn(),
+    postMessage: vi.fn(),
+    terminate: vi.fn(async () => 1),
+  });
+  const controller = new AbortController();
+  const onDraining = vi.fn<(grace: Promise<void>) => void>();
+  const runtime = CleanupRuntime.connectCleanupWorker(worker, {
+    signal: controller.signal,
+    onDraining,
+  });
+  const ready = () =>
+    worker.emit("message", {
+      type: "ready",
+      inputs: ["input_ids", "attention_mask"],
+      outputs: OUTPUTS,
+    });
+  return { worker, runtime, controller, onDraining, ready };
+};
+
+it("rejects a cancelled cleanup load before its late ready reply and skips warm-up", async () => {
+  const { worker, runtime, controller, ready } = cleanupWorker();
+  const warmup = runtime.ready.then(() => runtime.run([1]));
+  controller.abort();
+  await expect(warmup).rejects.toThrow("released");
+  expect(worker.terminate).not.toHaveBeenCalled();
+  ready();
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  expect(worker.postMessage).not.toHaveBeenCalled();
+  worker.emit("exit", 1);
+});
+
+it("bounds the wait for a stuck initializer without forcing termination", async () => {
+  const { worker, runtime, onDraining } = cleanupWorker();
+  const rejected = expect(runtime.ready).rejects.toThrow("startup timed out");
+  await vi.advanceTimersByTimeAsync(30_000);
+  await rejected;
+  expect(onDraining).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await runtime.dispose();
+  expect(worker.unref).toHaveBeenCalledOnce();
+  expect(worker.terminate).not.toHaveBeenCalled();
+  worker.emit("message", { type: "failed", error: "load failed" });
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  worker.emit("exit", 1);
+});
+
+it.each(["dispose", "stall"])(
+  "rejects cleanup on %s and terminates once after inference",
+  async (reason) => {
+    const { worker, runtime, ready, onDraining } = cleanupWorker();
+    ready();
+    await runtime.ready;
+    const answer = runtime.run([1]);
+    if (reason === "stall") {
+      await vi.advanceTimersByTimeAsync(10_001);
+      await expect(runtime.run([2])).rejects.toThrow("busy");
+    } else {
+      void runtime.dispose();
+    }
+    await expect(answer).rejects.toThrow("released");
+    await expect(runtime.run([3])).rejects.toThrow("released");
+    expect(worker.postMessage).toHaveBeenCalledOnce();
+    const disposed = runtime.dispose();
+    expect(onDraining).toHaveBeenCalledOnce();
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.emit(
+      "message",
+      reason === "stall"
+        ? { type: "error", id: 0, error: "failed" }
+        : { type: "heads", id: 0, heads: [] },
+    );
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    worker.emit("exit", 1);
+    await disposed;
+    await runtime.dispose();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  },
+);
+
+it.effect("allows a replacement only after the stopped cleanup worker exits", () =>
+  Effect.gen(function* () {
+    const tagger = yield* SpeechCleanupTagger.SpeechCleanupTagger;
+    const clean = tagger.clean({ text: "hello", asr: "parakeet", style: "prose", terms: [] });
+    const grace = Promise.withResolvers<void>();
+    using load = vi
+      .spyOn(CleanupRuntime, "loadCleanupTagger")
+      .mockResolvedValue({ clean: async () => "Hello.", dispose: async () => {} });
+    expect(yield* clean).toBe("Hello.");
+    const first = load.mock.calls[0]?.[2];
+    first?.onDraining?.(grace.promise);
+    grace.resolve();
+    yield* tagger.release;
+    yield* tagger.prepare;
+    expect(yield* clean).toBeUndefined();
+    expect(load).toHaveBeenCalledOnce();
+    first?.onExit?.();
+    expect(yield* clean).toBe("Hello.");
+    first?.onExit?.();
+    yield* tagger.prepare;
+    expect(load).toHaveBeenCalledTimes(2);
+  }).pipe(Effect.provide(cleanupLayer({}))),
+);
 
 it.effect("cleanup preparation never installs a missing model or restarts after release", () => {
   const install = vi.fn(() => Effect.void);
@@ -249,11 +360,9 @@ it.effect(
 );
 
 it.effect.each(["batch", "stream"])(
-  "warms cleanup alongside a cold $0 load with automatic language detection",
+  "warms cleanup alongside a cold English-only $0 load even with auto selected",
   (mode) => {
-    const { native, loadNative, prepareCleanup, layer } = makeHarness(
-      MULTILINGUAL_STREAMING_MODEL_ID,
-    );
+    const { native, loadNative, prepareCleanup, layer } = makeHarness();
     prepareCleanup.mockReturnValue(Effect.never);
     const started = Promise.withResolvers<void>();
     const loading = Promise.withResolvers<LoadedNativeModel>();
@@ -789,6 +898,7 @@ it.effect("unloads after the chosen idle period and reloads on the next recordin
 });
 
 it.effect.each([
+  { cue: undefined, remove: true, language: "auto", text: "Hello", expected: "Hello" },
   {
     cue: undefined,
     remove: true,

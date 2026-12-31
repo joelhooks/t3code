@@ -650,19 +650,13 @@ const make = Effect.gen(function* () {
   const isEnglish = (language: string | undefined) =>
     language?.split(/[-_]/, 1)[0]?.toLowerCase() === "en";
 
-  // Only a recording carries the client's cleanup and language preferences. Auto detection
-  // can justify loading the model, but never authorizes an edit to the final transcript.
   const prepareCleanup = (
     options: SpeechTranscriptionOptions,
-    definition: SpeechModel,
     language: string,
     translateToEnglish: boolean,
   ) => {
-    const mayBeEnglish =
-      translateToEnglish ||
-      isEnglish(language) ||
-      (language === "auto" && definition.languages.some(isEnglish));
-    if (!mayBeEnglish || speechCleanupStyle(options) === "off") return Effect.void;
+    if ((!translateToEnglish && !isEnglish(language)) || speechCleanupStyle(options) === "off")
+      return Effect.void;
     return cleanupTagger.prepare.pipe(
       Effect.forkIn(scope, { startImmediately: true }),
       Effect.asVoid,
@@ -790,7 +784,7 @@ const make = Effect.gen(function* () {
               options.speechTranslateToEnglish &&
               definition.supportsTranslation &&
               language !== "en";
-            yield* prepareCleanup(options, definition, language, translateToEnglish);
+            yield* prepareCleanup(options, language, translateToEnglish);
             const loaded = yield* Effect.tryPromise({
               try: (signal) =>
                 loadModel(
@@ -945,7 +939,7 @@ const make = Effect.gen(function* () {
       !capabilities.supportsStreaming &&
       capabilities.supportsTranslation &&
       language !== "en";
-    yield* prepareCleanup(options, definition, language, translatesToEnglish(definition));
+    yield* prepareCleanup(options, language, translatesToEnglish(definition));
     const customWords = normalizeSpeechCustomWords(options.speechCustomWords).terms;
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
     let correct: (text: string) => string = (text) => text;

@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- the ONNX worker thread and its deadlines live outside the Effect runtime, like native.ts.
+import type * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeWorkerThreads from "node:worker_threads";
@@ -22,6 +23,7 @@ const WARM_MS = 350;
 const PER_WINDOW_MS = 250;
 const MAX_WAIT_MS = 1_000;
 const STALLED_MS = 10_000;
+const EXIT_GRACE_MS = 1_500;
 
 // Inference runs on its own thread so a 100 ms window never blocks the server's event loop.
 const workerEntry = rawAsset("speech/cleanup/inference.raw.cjs");
@@ -68,11 +70,103 @@ const isFiniteHead = (head: Head, length: number, width: number) =>
   head.data.length === length * width &&
   head.data.every(Number.isFinite);
 
+type WorkerLifetime = {
+  readonly signal?: AbortSignal;
+  readonly onDraining?: (grace: Promise<void>) => void;
+  readonly onExit?: () => void;
+};
+
+export function connectCleanupWorker(
+  worker: Pick<NodeEvents.EventEmitter, "on"> &
+    Pick<NodeWorkerThreads.Worker, "unref" | "terminate" | "postMessage">,
+  lifetime: WorkerLifetime,
+) {
+  let nextId = 0;
+  let inFlight:
+    | "startup"
+    | (PromiseWithResolvers<ReadonlyArray<Head>> & { id: number; since: number })
+    | undefined = "startup";
+  let stopped: Error | undefined;
+  const ready = Promise.withResolvers<void>();
+  const grace = Promise.withResolvers<void>();
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = (error: Error, exited = false) => {
+    if (stopped) return;
+    stopped = error;
+    ready.reject(error);
+    if (inFlight !== "startup") inFlight?.reject(error);
+    if (exited) return;
+    // Terminating inside ONNX can abort the server. A stuck worker stays unref'ed
+    // until its reply, even after the grace period for server exit expires.
+    graceTimer = setTimeout(grace.resolve, EXIT_GRACE_MS);
+    if (inFlight) lifetime.onDraining?.(grace.promise);
+    else void worker.terminate();
+  };
+  worker.on("error", stop);
+  worker.on("exit", (code) => {
+    stop(new Error(`cleanup worker exited (${code})`), true);
+    clearTimeout(graceTimer);
+    grace.resolve();
+    lifetime.onExit?.();
+  });
+  worker.on("message", (reply: WorkerReply) => {
+    const request = inFlight;
+    const expected = request === "startup" ? "startup" : request?.id;
+    if (expected !== ("id" in reply ? reply.id : "startup")) return;
+    inFlight = undefined;
+    if (stopped) {
+      void worker.terminate();
+      return;
+    }
+    if (reply.type === "ready") {
+      const inputs = Array.isArray(reply.inputs) ? reply.inputs : [];
+      const outputs = Array.isArray(reply.outputs) ? reply.outputs : [];
+      if (
+        !["input_ids", "attention_mask"].every((name) => inputs.includes(name)) ||
+        !OUTPUTS.every((name) => outputs.includes(name))
+      )
+        stop(new Error("cleanup model inputs or outputs do not match the contract"));
+      else ready.resolve();
+    } else if (reply.type === "failed") {
+      stop(new Error(reply.error));
+    } else if (request && request !== "startup") {
+      if (reply.type === "heads") request.resolve(reply.heads);
+      else request.reject(new Error(reply.error));
+    }
+  });
+  // After the listeners: subscribing to messages refs the worker again.
+  worker.unref();
+  const dispose = () => {
+    stop(new Error("cleanup tagger released"));
+    return grace.promise;
+  };
+  lifetime.signal?.addEventListener("abort", () => void dispose(), { once: true });
+  const run = (ids: ReadonlyArray<number>) => {
+    if (stopped) return Promise.reject(stopped);
+    if (inFlight) {
+      if (inFlight !== "startup" && Date.now() - inFlight.since > STALLED_MS) void dispose();
+      return Promise.reject(new Error("cleanup worker busy"));
+    }
+    const id = nextId++;
+    const request = Promise.withResolvers<ReadonlyArray<Head>>();
+    inFlight = { ...request, id, since: Date.now() };
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread has no origin.
+    worker.postMessage({ id, ids });
+    return request.promise;
+  };
+
+  const startupTimer = setTimeout(
+    () => stop(new Error("cleanup worker startup timed out")),
+    30_000,
+  );
+  return { ready: ready.promise.finally(() => clearTimeout(startupTimer)), run, dispose };
+}
+
 /** Loads tokenizer, runtime config and the ONNX model from an installed bundle folder. */
 export async function loadCleanupTagger(
   folder: string,
   baseUrl: string,
-  lifetime: { readonly signal?: AbortSignal; readonly onExit?: () => void } = {},
+  lifetime: WorkerLifetime = {},
 ): Promise<CleanupTagger> {
   const [tokenizerJson, runtimeJson] = await Promise.all([
     NodeFSP.readFile(NodePath.join(folder, TOKENIZER), "utf8"),
@@ -93,64 +187,7 @@ export async function loadCleanupTagger(
     eval: true,
     workerData: { baseUrl, modelPath: NodePath.join(folder, MODEL), outputs: OUTPUTS },
   });
-  const pending = new Map<number, ReturnType<typeof Promise.withResolvers<ReadonlyArray<Head>>>>();
-  let nextId = 0;
-  let stopped: Error | undefined;
-  const ready = Promise.withResolvers<void>();
-  const stop = (error: Error) => {
-    stopped ??= error;
-    ready.reject(error);
-    for (const request of pending.values()) request.reject(error);
-    pending.clear();
-  };
-  worker.on("error", stop);
-  worker.on("exit", (code) => {
-    stop(new Error(`cleanup worker exited (${code})`));
-    lifetime.onExit?.();
-  });
-  worker.on("message", (reply: WorkerReply) => {
-    if (reply.type === "ready") {
-      const inputs = Array.isArray(reply.inputs) ? reply.inputs : [];
-      const outputs = Array.isArray(reply.outputs) ? reply.outputs : [];
-      if (
-        !["input_ids", "attention_mask"].every((name) => inputs.includes(name)) ||
-        !OUTPUTS.every((name) => outputs.includes(name))
-      )
-        stop(new Error("cleanup model inputs or outputs do not match the contract"));
-      else ready.resolve();
-    } else if (reply.type === "failed") {
-      stop(new Error(reply.error));
-    } else {
-      const request = pending.get(reply.id);
-      pending.delete(reply.id);
-      if (reply.type === "heads") request?.resolve(reply.heads);
-      else request?.reject(new Error(reply.error));
-    }
-  });
-  // After the listeners: subscribing to messages refs the worker again.
-  worker.unref();
-  const dispose = async () => {
-    stop(new Error("cleanup tagger released"));
-    await worker.terminate();
-  };
-  lifetime.signal?.addEventListener("abort", () => void dispose(), { once: true });
-  // A window still running past its deadline blocks new ones instead of queueing them; a
-  // worker stuck that long is stopped so the next dictation loads a fresh one.
-  let busySince = 0;
-  const run = (ids: ReadonlyArray<number>) => {
-    if (stopped) return Promise.reject(stopped);
-    if (pending.size > 0) {
-      if (Date.now() - busySince > STALLED_MS) void dispose();
-      return Promise.reject(new Error("cleanup worker busy"));
-    }
-    busySince = Date.now();
-    const id = nextId++;
-    const request = Promise.withResolvers<ReadonlyArray<Head>>();
-    pending.set(id, request);
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread has no origin.
-    worker.postMessage({ id, ids });
-    return request.promise;
-  };
+  const { ready, run, dispose } = connectCleanupWorker(worker, lifetime);
 
   const encodeLine = (words: ReadonlyArray<string>, prefix: ReadonlyArray<number>) =>
     bpe.overlapping(words, Math.min(config.maxSeqLen, MAX_TOKENS), prefix, OVERLAP_ATOMS);
@@ -200,23 +237,16 @@ export async function loadCleanupTagger(
     config.prefixTokens ? [prefixIds.get(`<asr:${asr}>`)!, prefixIds.get(`<style:${style}>`)!] : [];
 
   const startupDeadline = Date.now() + 30_000;
-  const startupTimer = setTimeout(
-    () => stop(new Error("cleanup worker startup timed out")),
-    30_000,
-  );
   try {
-    await ready.promise;
+    await ready;
     // A first run warms the graph so the first dictation meets its deadline.
     await scoreLine(
       encodeLine(modelWords(atomize("Warm up the cleanup model.")), prefixFor("qwen3")),
       startupDeadline,
     );
   } catch (error) {
-    // A stuck native initializer can also delay termination. Release the waiting callers now.
-    void dispose().catch(() => undefined);
+    void dispose();
     throw error;
-  } finally {
-    clearTimeout(startupTimer);
   }
 
   return {
