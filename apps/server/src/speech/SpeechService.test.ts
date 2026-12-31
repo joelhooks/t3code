@@ -29,7 +29,10 @@ const FALLBACK_MODEL_ID = "handy-computer/canary-180m-flash-gguf";
 
 type LoadedNativeModel = Awaited<ReturnType<typeof loadNativeSpeechModel>>;
 
-const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
+const makeHarness = (
+  initialModelId = PRIMARY_MODEL_ID,
+  cleanup?: ReturnType<typeof cleanupLayer>,
+) => {
   const readyModels = new Set([
     PRIMARY_MODEL_ID,
     MULTILINGUAL_STREAMING_MODEL_ID,
@@ -93,7 +96,7 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
   const layer = SpeechService.layer.pipe(
     Layer.provide(nativeRuntime),
     Layer.provide(store),
-    Layer.provide(cleanupTagger),
+    Layer.provide(cleanup ?? cleanupTagger),
     Layer.provideMerge(ServerSettings.layerTest({ speechModelId: initialModelId })),
     Layer.provide(NodeServices.layer),
   );
@@ -419,6 +422,57 @@ it.effect("releases pending cleanup on a failed speech load or a disconnected st
     yield* Effect.promise(() => disposed.promise);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect.each(["load", "begin"])(
+  "restarts immediately after cancelling during speech %s while cleanup drains",
+  (phase) => {
+    const { native, loadNative, layer } = makeHarness(PRIMARY_MODEL_ID, cleanupLayer({}));
+    return Effect.gen(function* () {
+      const speech = yield* SpeechService.SpeechService;
+      const started = Promise.withResolvers<void>();
+      const stopping = Promise.withResolvers<void>();
+      const exited = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<never>();
+      const stall = () => {
+        started.resolve();
+        return pending.promise;
+      };
+      if (phase === "load") loadNative.mockImplementationOnce(stall);
+      else native.begin.mockImplementationOnce(stall);
+      native.dispose.mockImplementationOnce(() => {
+        stopping.resolve();
+        return exited.promise;
+      });
+      using load = vi
+        .spyOn(CleanupRuntime, "loadCleanupTagger")
+        .mockImplementationOnce((_folder, _url, lifetime) => {
+          lifetime?.signal?.addEventListener("abort", () => {
+            lifetime.onDraining?.(exited.promise);
+            stopping.resolve();
+          });
+          return pending.promise;
+        })
+        .mockResolvedValue({ clean: async () => "Hello.", dispose: async () => {} });
+      const recording = speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS).pipe(
+        Effect.flatMap((stream) => stream.finish),
+        Effect.scoped,
+      );
+      const first = yield* recording.pipe(Effect.forkChild);
+      yield* Effect.promise(() => started.promise);
+      const cancel = yield* Fiber.interrupt(first).pipe(Effect.forkChild);
+      yield* Effect.promise(() => stopping.promise);
+      const restarted = yield* Effect.result(recording);
+      pending.reject(new Error("cancelled"));
+      load.mock.calls[0]?.[2]?.onExit?.();
+      exited.resolve();
+      yield* Fiber.join(cancel);
+      expect(yield* Effect.fromResult(restarted)).toBe("hello");
+      expect(load).toHaveBeenCalledOnce();
+      expect(yield* recording).toBe("Hello.");
+      expect(load).toHaveBeenCalledTimes(2);
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 it.effect("reports a linked path that holds no catalog model", () => {
   const { layer } = makeHarness();

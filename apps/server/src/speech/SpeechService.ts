@@ -910,12 +910,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         closed = true;
         if (!finished) {
-          const dispose = Effect.promise(async () => {
+          const dispose = Effect.sync(() => {
             controller.abort();
-            if (loaded) {
-              forgetModel(loaded);
-              await loaded.dispose();
-            }
+            if (loaded) dropModel(loaded);
           });
           if (loaded && started) {
             yield* attempt("reset stream", () => loaded!.reset()).pipe(

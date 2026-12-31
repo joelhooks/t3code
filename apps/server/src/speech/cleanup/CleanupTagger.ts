@@ -70,7 +70,7 @@ export class SpeechCleanupTagger extends Context.Service<
       readonly style: "casual" | "prose";
       readonly terms: ReadonlyArray<string>;
     }) => Effect.Effect<string | undefined>;
-    /** Frees the loaded model; the next clean loads it again. */
+    /** Starts stopping the worker. Cleanup falls back to the word list until it exits. */
     readonly release: Effect.Effect<void>;
   }
 >()("t3/speech/cleanup/CleanupTagger/SpeechCleanupTagger") {}
@@ -280,16 +280,19 @@ const make = Effect.gen(function* () {
     void acquire();
   });
 
-  const release = Effect.promise(async () => {
+  const release = Effect.sync(() => {
     generation += 1;
     const tagger = loaded;
     stopLoad?.abort();
     loading = undefined;
     loaded = undefined;
-    await (draining ?? tagger?.dispose().catch(() => undefined));
+    // Aborting an idle worker starts termination without calling onDraining.
+    draining ??= tagger?.dispose().catch(() => undefined);
   });
 
-  yield* Effect.addFinalizer(() => release);
+  yield* Effect.addFinalizer(() =>
+    release.pipe(Effect.andThen(Effect.promise(async () => draining))),
+  );
 
   const clean: SpeechCleanupTagger["Service"]["clean"] = Effect.fn("SpeechCleanupTagger.clean")(
     function* ({ text, asr, style, terms }) {
