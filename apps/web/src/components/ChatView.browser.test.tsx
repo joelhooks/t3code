@@ -2128,13 +2128,14 @@ it.each(["message", "preview"] as const)(
 );
 
 it.each(["message", "preview"])("consumes a failed ?%s link with one notice", async (kind) => {
-  for (const [folded, title] of [
-    [true, "This is too far back to jump to. Scroll up to find it."],
-    [false, "This is no longer in the chat."],
-  ] as const) {
+  for (const folded of [true, false]) {
     const thread = threadWithHistory(`missing-${kind}-${folded}`, 1);
     const path = `/${ENVIRONMENT_ID}/${thread.id}`;
-    // The fake environment rejects history requests, including this deferred turn.
+    // The fake environment rejects the fold load. Only a message can be inside it.
+    const title =
+      folded && kind === "message"
+        ? "This is too far back to jump to. Scroll up to find it."
+        : "This is no longer in the chat.";
     const items = folded
       ? thread.items.map((item) =>
           item.type === "user_message"

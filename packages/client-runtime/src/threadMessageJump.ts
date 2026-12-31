@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/global-date -- Clients call this from React handlers and store snapshots, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Clients call this from React handlers and store snapshots, outside an Effect runtime.
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadJumpTarget } from "./state/threadJumpHistory.ts";
 
@@ -12,8 +12,7 @@ import {
 
 // A palette message result or deep link opens its thread at that message.
 // The thread screen reads the request while it shows that thread, and finishes it once
-// the feed is there or the message cannot be found. A request whose thread never showed
-// lapses, so a later plain open does not jump, as on web.
+// the feed is there or the message cannot be found. Stale requests lapse even on a mounted screen.
 const PENDING_JUMP_MS = 30_000;
 let activation = 0;
 let shownKey: string | undefined;
@@ -49,17 +48,20 @@ export function requestThreadMessageJump(threadKey: string, messageId: MessageId
 }
 
 export function pendingThreadJump(threadKey: string) {
-  return pending?.threadKey === threadKey &&
-    (shownKey === pending.key || Date.now() - pending.at < PENDING_JUMP_MS)
+  return pending?.threadKey === threadKey && Date.now() - pending.at < PENDING_JUMP_MS
     ? pending
     : null;
 }
 
-/** Once the screen is showing, the jump may have to wait out a long sync. */
 export function watchThreadJump(threadKey: string, key: string) {
   if (pending?.threadKey !== threadKey || pending.key !== key) return;
   shownKey = key;
+  const timer = setTimeout(
+    () => finishThreadMessageJump(threadKey, key),
+    Math.max(0, pending.at + PENDING_JUMP_MS - Date.now()),
+  );
   return () => {
+    clearTimeout(timer);
     if (shownKey !== key) return;
     shownKey = undefined;
     // A remount in the same commit takes the pending jump over.

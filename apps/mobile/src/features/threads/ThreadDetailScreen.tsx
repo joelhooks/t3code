@@ -1229,7 +1229,7 @@ function ThreadDetailBody(
       historyForJump.hasDeferredTurnWork);
   // Read only for a jump, so a plain open does not render again when its sync answers.
   const catchingUp = useAtomValue(
-    jumpMessageId === null || props.selectedThreadDetailRef === null
+    jump === null || props.selectedThreadDetailRef === null
       ? NOT_CATCHING_UP_ATOM
       : environmentThreadDetails.catchingUpAtom(props.selectedThreadDetailRef),
   );
@@ -2043,14 +2043,14 @@ function ThreadDetailBody(
     freeze,
     anchorMessageId,
     openAtLastUserMessage,
-    jumpToMessageId: jumpMessageLoaded ? jumpMessageId : deepLink.jumpToMessageId,
+    jumpToMessageId: catchingUp
+      ? null
+      : jumpMessageLoaded
+        ? jumpMessageId
+        : deepLink.jumpToMessageId,
     jumpRequestKey: jump?.key,
-    onJumpedToMessage: () => {
-      if (jumpMessageLoaded) {
-        finishThreadMessageJump(selectedThreadKey, jump?.key);
-        return;
-      }
-      const preview = deepLink.onJumped();
+    onJumpedToMessage: (result) => {
+      const preview = deepLink.onJumped(result);
       if (preview) navigation.navigate("ThreadAttachment", preview);
     },
     contentInsetEndAdjustment: combinedContentInsetEndAdjustment,

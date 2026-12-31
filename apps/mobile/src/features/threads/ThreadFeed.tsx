@@ -425,6 +425,7 @@ import {
   readThreadShell,
 } from "../../state/entities";
 import { useThreadChipIcons } from "./useThreadChipIcons";
+import { useThreadJumpLanding } from "./useThreadDeepLinkJump";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useEnvironmentQuery } from "../../state/query";
@@ -598,7 +599,7 @@ export interface ThreadFeedProps {
   /** A message to scroll to once it is in the feed; see `onJumpedToMessage`. */
   readonly jumpToMessageId?: MessageId | null;
   readonly jumpRequestKey?: string | undefined;
-  readonly onJumpedToMessage?: () => void;
+  readonly onJumpedToMessage?: (result: "landed" | "missing") => void;
   /** Open at the last user message instead of the end. */
   readonly openAtLastUserMessage?: boolean;
   readonly contentInsetEndAdjustment: SharedValue<number>;
@@ -5311,12 +5312,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   if (props.jumpToMessageId && openAnchorMessageId) setOpenAnchorMessageId(null);
   const jumpToMessageId = props.jumpToMessageId ?? openAnchorMessageId ?? null;
   const jumpsToOpenAnchor = !props.jumpToMessageId && jumpToMessageId !== null;
-  // The history subscription can find a target before the timeline projection reaches the list.
-  const jumpReady =
-    !!jumpToMessageId &&
-    loadedListKey === feedThreadKey &&
-    (jumpsToOpenAnchor ||
-      props.feed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId)));
+  const jumpReady = !!jumpToMessageId && loadedListKey === feedThreadKey;
   if (jumpReady && revealedMessageId !== jumpToMessageId) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
@@ -5488,10 +5484,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const bottom = contentInsetEndAdjustment.get();
     if (list && bottom > 0) list.reportContentInset({ bottom });
   };
-  const jumpIndex = jumpReady
-    ? presentedFeed.findIndex((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
-    : null;
-  const landJump = useEffectEvent((index: number) => {
+  const landJump = (index: number) => {
     const list = listRef.current;
     if (!list) return;
     if (index !== -1) traceScroll(jumpsToOpenAnchor ? "open-anchor" : "jump");
@@ -5530,19 +5523,24 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             setHighlightedJump(null);
           }, JUMP_HIGHLIGHT_DURATION_MS);
         }
-        props.onJumpedToMessage?.();
+        props.onJumpedToMessage?.("landed");
       }
     });
     return () => {
       cancelled = true;
     };
-  });
+  };
   // A jump can unfold a run; keep end maintenance off until its position settles.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native list to the jump target after the commit that rendered its row
-  useEffect(() => {
-    if (jumpIndex !== null) return landJump(jumpIndex);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Jumping to a different message whose row index is unchanged must still land the jump.
-  }, [jumpToMessageId, jumpIndex, props.jumpRequestKey]);
+  useThreadJumpLanding({
+    key: props.jumpRequestKey,
+    messageId: jumpReady || (feedEmpty && !jumpsToOpenAnchor) ? jumpToMessageId : null,
+    presented: presentedFeed,
+    waiting:
+      !jumpsToOpenAnchor &&
+      (props.syncing === true || historyLoading || props.contentPresentation.kind === "loading"),
+    onMissing: jumpsToOpenAnchor ? undefined : () => props.onJumpedToMessage?.("missing"),
+    land: landJump,
+  });
 
   const viewportRef = useRef<ViewInstance>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this feed so read aloud can scroll the word it reads into view

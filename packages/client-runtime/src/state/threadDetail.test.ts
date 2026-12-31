@@ -25,7 +25,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
+import { v2MessageRow, v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
@@ -37,6 +37,8 @@ import {
   sameThreadStructure,
 } from "./threadDetail.ts";
 import { deriveThreadStructureRuntime } from "./threadExecution.ts";
+import type { LoadEarlierThreadHistoryInput } from "./threadCommands.ts";
+import type { ThreadHistoryLoadEarlierResult } from "./threadHistoryController.ts";
 import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
 import { createThreadJumpHistoryAtom, type ThreadJumpHistory } from "./threadJumpHistory.ts";
 import {
@@ -223,24 +225,34 @@ describe.each(["message", "preview"] as const)("?%s history on web and mobile", 
     message: "This is too far back to jump to. Scroll up to find it.",
   };
 
-  function search(initial: EnvironmentThreadState, fail = false) {
+  const partial = {
+    ...live,
+    history: { ...live.history, hasMoreHistory: true, historyCursor: "older" },
+  };
+  const loaded = { ...live, data: Option.some(found) };
+  function search(
+    initial: EnvironmentThreadState,
+    load?: (
+      input: LoadEarlierThreadHistoryInput,
+      update: (next: EnvironmentThreadState) => void,
+    ) => ThreadHistoryLoadEarlierResult,
+  ) {
     const registry = AtomRegistry.make();
-    const state = Atom.make(initial);
-    let pages = 0;
+    const state = Atom.make(initial).pipe(Atom.keepAlive);
+    const update = (next: EnvironmentThreadState) => registry.set(state, next);
+    const loads: LoadEarlierThreadHistoryInput[] = [];
     const history = createThreadJumpHistoryAtom(() => state, {
       label: "load page",
-      run: () =>
+      run: (_, { input }) =>
         Effect.sync(() => {
-          pages++;
-          return fail
-            ? ({ _tag: "error", message: "offline" } as const)
-            : ({ _tag: "loaded" } as const);
+          loads.push(input);
+          return load?.(input, update) ?? ({ _tag: "loaded" } as const);
         }),
     });
     const outcomes: ThreadJumpHistory[] = [];
-    const settled = Promise.withResolvers<ThreadJumpHistory>();
-    const start = (key: string) =>
-      registry.subscribe(
+    const start = (key: string) => {
+      const settled = Promise.withResolvers<ThreadJumpHistory>();
+      const stop = registry.subscribe(
         history({ ...ref, ...target, key }),
         (value) => {
           if (value._tag === "loading") return;
@@ -249,25 +261,24 @@ describe.each(["message", "preview"] as const)("?%s history on web and mobile", 
         },
         { immediate: true },
       );
+      return { stop, settled: settled.promise };
+    };
     return {
       start,
       outcomes,
-      settled: settled.promise,
-      get pages() {
-        return pages;
-      },
-      update: (next: EnvironmentThreadState) => registry.set(state, next),
+      loads,
+      update,
       [Symbol.dispose]: () => registry.dispose(),
     };
   }
 
   it("waits for sync and lands only the latest activation when the target arrives", async () => {
     using jump = search({ ...live, unconfirmed: true });
-    const stop = jump.start("first");
+    const first = jump.start("first");
     await Promise.resolve();
     expect(jump.outcomes).toEqual([]);
-    stop();
-    jump.start("repeat");
+    first.stop();
+    const repeat = jump.start("repeat");
     jump.update({
       ...live,
       status: "synchronizing",
@@ -278,28 +289,89 @@ describe.each(["message", "preview"] as const)("?%s history on web and mobile", 
     jump.update({ ...live, data: Option.some(found), unconfirmed: true });
     expect(jump.outcomes).toEqual([]);
     jump.update({ ...live, data: Option.some(found) });
-    expect(await jump.settled).toMatchObject({ _tag: "found" });
+    expect(await repeat.settled).toMatchObject({ _tag: "found" });
     expect(jump.outcomes).toHaveLength(1);
-    expect(jump.pages).toBe(0);
+    expect(jump.loads).toHaveLength(0);
   });
 
-  it("only calls a target missing when the whole chat loaded without error", async () => {
+  it("retries a failed history request on the next tap", async () => {
+    let offline = true;
+    using jump = search(partial, (_, update) => {
+      if (offline) {
+        update({ ...partial, history: { ...partial.history, error: "503" } });
+        return { _tag: "error", message: "503" };
+      }
+      update(loaded);
+      return { _tag: "loaded" };
+    });
+    const first = jump.start("first");
+    expect(await first.settled).toEqual(tooFar);
+    first.stop();
+    offline = false;
+    expect(await jump.start("retry").settled).toMatchObject({ _tag: "found" });
+    expect(jump.loads).toHaveLength(2);
+  });
+
+  it.each([1, 10])("can reach older page %i past ten folded turns", async (targetPage) => {
+    const folds = Array.from({ length: 10 }, (_, i) => {
+      const row = v2MessageRow(`fold-${i}`, i);
+      const deferredWork = {
+        cursor: `work-${i}`,
+        itemCount: 2,
+        lastOrdinal: i,
+        deferredTurn: true as const,
+      };
+      return { ...row, item: { ...row.item, deferredWork } };
+    });
+    const folded = () => ({
+      ...partial,
+      data: Option.some({ ...v2Projection, visibleTurnItems: folds.slice() }),
+    });
+    let pages = 0;
+    using jump = search(folded(), (input, update) => {
+      if (input.workAnchorId) {
+        folds.pop();
+        update(folded());
+      } else if (++pages === targetPage) {
+        update(loaded);
+      }
+      return { _tag: "loaded" };
+    });
+    expect(await jump.start("older").settled).toMatchObject({ _tag: "found" });
+    expect(pages).toBe(targetPage);
+    if (kind === "preview") expect(jump.loads).toHaveLength(targetPage);
+    else if (targetPage === 10) expect(folds.length).toBeLessThan(10);
+  });
+
+  it("retries a page discarded by a resync and stops on a no-op without progress", async () => {
+    using jump = search(partial, (_, update) => {
+      if (jump.loads.length === 1) {
+        update({ ...partial, sequence: 2 });
+        return { _tag: "noop" };
+      }
+      update(loaded);
+      return { _tag: "loaded" };
+    });
+    expect(await jump.start("resync").settled).toMatchObject({ _tag: "found" });
+    expect(jump.loads).toHaveLength(2);
+    using stuck = search(partial, () => ({ _tag: "noop" }));
+    expect(await stuck.start("stuck").settled).toEqual(tooFar);
+    expect(stuck.loads).toHaveLength(1);
+    using churn = search(partial, (_, update) => {
+      update({ ...partial, sequence: churn.loads.length });
+      return { _tag: "noop" };
+    });
+    expect(await churn.start("churn").settled).toEqual(tooFar);
+    expect(churn.loads).toHaveLength(3);
+  });
+
+  it("only calls a target missing after exhausting history", async () => {
     using complete = search(live);
-    complete.start("gone");
-    expect(await complete.settled).toEqual(missing);
-    using failed = search({ ...live, history: { ...live.history, error: "offline" } });
-    failed.start("error");
-    expect(await failed.settled).toEqual(tooFar);
+    expect(await complete.start("gone").settled).toEqual(missing);
     const gap = { seamItemId: "row", ordinal: 42, afterOrdinal: 1, cursor: "gap" };
-    const partial = { ...live, history: { ...live.history, gaps: [gap] } };
-    using interrupted = search(partial, true);
-    interrupted.start("interrupted");
-    expect(await interrupted.settled).toEqual(tooFar);
-    expect(interrupted.pages).toBe(1);
-    using capped = search(partial);
-    capped.start("capped");
-    expect(await capped.settled).toEqual(tooFar);
-    expect(capped.pages).toBe(10);
+    using capped = search({ ...live, history: { ...live.history, gaps: [gap] } });
+    expect(await capped.start("capped").settled).toEqual(tooFar);
+    expect(capped.loads).toHaveLength(10);
   });
 });
 
