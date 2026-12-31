@@ -1,4 +1,7 @@
 import type { NavigationState, PartialState } from "@react-navigation/native";
+import { requestThreadDeepLinkJump } from "@t3tools/client-runtime/thread-message-jump";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scopedThreadKey } from "./scopedEntities";
 import {
   formatDeepLinkTarget,
   normalizeUniversalLinkHost,
@@ -285,4 +288,26 @@ export function updateLinkedRoute(
     }
   }
   return state;
+}
+
+/** Consume the jump at link intake. A retained Thread route can be selected many times. */
+export function takeThreadJumpLink(state: LinkState | undefined) {
+  return updateLinkedRoute(state, ["Thread"], (route) => {
+    const params = route.params as ReactNavigation.RootParamList["Thread"];
+    if (!params || (params.message === undefined && params.preview === undefined)) return route;
+    const { message, preview, ...rest } = params;
+    const attachmentId = (Array.isArray(preview) ? preview[0] : preview)?.trim();
+    const messageId = (Array.isArray(message) ? message[0] : message)?.trim();
+    if (params.environmentId && params.threadId) {
+      const key = scopedThreadKey(
+        EnvironmentId.make(params.environmentId),
+        ThreadId.make(params.threadId),
+      );
+      if (attachmentId) requestThreadDeepLinkJump(key, { kind: "preview", attachmentId });
+      else if (messageId)
+        requestThreadDeepLinkJump(key, { kind: "message", messageId: MessageId.make(messageId) });
+    }
+    const { path: _path, ...page } = route;
+    return { ...page, params: rest };
+  });
 }

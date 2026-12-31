@@ -1,7 +1,16 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  consumeThreadJump,
+  threadJumpFromLocation,
+  threadLinkLocation,
   readThreadDeepLinkSearch,
   resolveInAppWebDeepLink,
   timelineRowMatchesDeepLink,
@@ -113,7 +122,7 @@ describe("resolveInAppWebDeepLink", () => {
       origins,
     );
     expect(threadMessage).not.toBeNull();
-    expect(webDeepLinkNavigateOptions(threadMessage!)).toEqual({
+    expect(webDeepLinkNavigateOptions(threadMessage!)).toMatchObject({
       to: "/$environmentId/$threadId",
       params: { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("th-2") },
       search: { message: MessageId.make("msg-9") },
@@ -124,7 +133,7 @@ describe("resolveInAppWebDeepLink", () => {
       origins,
     );
     expect(threadPreview).not.toBeNull();
-    expect(webDeepLinkNavigateOptions(threadPreview!)).toEqual({
+    expect(webDeepLinkNavigateOptions(threadPreview!)).toMatchObject({
       to: "/$environmentId/$threadId",
       params: { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("th-2") },
       search: { preview: "att-3" },
@@ -141,4 +150,54 @@ describe("resolveInAppWebDeepLink", () => {
       resolveInAppWebDeepLink("https://app.example.com/threads/env-1/th-2?foo=bar", origins),
     ).toBeNull();
   });
+});
+
+function threadRouter(path: string) {
+  const root = createRootRoute();
+  const thread = createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" });
+  return createRouter({
+    routeTree: root.addChildren([thread]),
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+}
+
+it.each(["message", "preview"])(
+  "only settles the latest ?%s activation, even before the first settles",
+  async (kind) => {
+    const ref = { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("th-2") };
+    const router = threadRouter("/env-1/th-2");
+    const link = webDeepLinkNavigateOptions(
+      resolveInAppWebDeepLink(`/threads/env-1/th-2?${kind}=target`, [])!,
+    );
+    const current = () => threadJumpFromLocation(threadLinkLocation(router.state.location), ref);
+    await router.navigate(link);
+    const first = current()!;
+    expect(first.kind).toBe(kind);
+    expect(current()).toEqual(first);
+    await router.navigate(link);
+    const second = current()!;
+    expect(second.key).not.toBe(first.key);
+    await consumeThreadJump(router, first);
+    expect(current()).toEqual(second);
+    await consumeThreadJump(router, second);
+    expect(current()).toBeNull();
+    const reloaded = threadRouter(router.history.location.href);
+    await reloaded.load();
+    expect(threadLinkLocation(reloaded.state.location)).toBeNull();
+    await router.navigate(link);
+    expect(current()?.kind).toBe(kind);
+    expect(current()?.key).not.toBe(second.key);
+  },
+);
+
+it("consumes only jump parameters on a direct link and keeps the fragment", async () => {
+  const router = threadRouter("/env-1/th-2?preview=chart&other=keep#note");
+  await router.load();
+  const location = threadLinkLocation(router.state.location);
+  const ref = { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("th-2") };
+  expect(
+    threadJumpFromLocation(location, { ...ref, threadId: ThreadId.make("previous") }),
+  ).toBeNull();
+  await consumeThreadJump(router, threadJumpFromLocation(location, ref)!);
+  expect(router.history.location.href).toBe("/env-1/th-2?other=keep#note");
 });

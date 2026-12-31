@@ -529,8 +529,9 @@ import {
 import { DecisionSideChatEmptyState } from "./decision-inbox/DecisionSideChatEmptyState";
 import {
   readThreadDeepLinkSearch,
-  useThreadDeepLinkHistory,
-  type ThreadDeepLinkRequest,
+  threadJumpFromLocation,
+  threadLinkLocation,
+  useThreadDeepLink,
 } from "./chat/threadDeepLink";
 import { useHomeDecisionInbox } from "./decision-inbox/useDecisionInbox";
 import {
@@ -921,18 +922,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const citationHistory = useCitedHistory(citationRequest);
   const routeDeepLinkLocation = useLocation({
-    select: (location) => {
-      const searchStr = location.searchStr ?? "";
-      const parsed = readThreadDeepLinkSearch(searchStr);
-      if (parsed.messageId === null && parsed.previewAttachmentId === null && !parsed.openInbox) {
-        return null;
-      }
-      return {
-        key: location.state.__TSR_key ?? location.href,
-        pathname: location.pathname,
-        searchStr,
-      };
-    },
+    select: threadLinkLocation,
     structuralSharing: true,
   });
   const routeDeepLinkSearch =
@@ -940,29 +930,11 @@ export default function ChatView(props: ChatViewProps) {
       ? readThreadDeepLinkSearch(routeDeepLinkLocation.searchStr)
       : null;
   const deepLinkActivationKey = routeDeepLinkLocation?.key ?? "";
-  const deepLinkRequest: ThreadDeepLinkRequest | null = (() => {
-    if (routeDeepLinkSearch === null || routeKind !== "server") return null;
-    if (routeDeepLinkSearch.previewAttachmentId !== null) {
-      return {
-        kind: "preview",
-        key: `${deepLinkActivationKey}:${routeThreadKey}:preview:${routeDeepLinkSearch.previewAttachmentId}`,
-        environmentId,
-        threadId,
-        attachmentId: routeDeepLinkSearch.previewAttachmentId,
-      };
-    }
-    if (routeDeepLinkSearch.messageId !== null) {
-      return {
-        kind: "message",
-        key: `${deepLinkActivationKey}:${routeThreadKey}:message:${routeDeepLinkSearch.messageId}`,
-        environmentId,
-        threadId,
-        messageId: routeDeepLinkSearch.messageId,
-      };
-    }
-    return null;
-  })();
-  const deepLinkHistory = useThreadDeepLinkHistory(deepLinkRequest);
+  const deepLink = useThreadDeepLink(
+    !embedded && !poppedOut && routeKind === "server"
+      ? threadJumpFromLocation(routeDeepLinkLocation, routeThreadRef)
+      : null,
+  );
   const handledInboxQueryKeyRef = useRef<string | null>(null);
   const inboxQueryActivationKey =
     routeDeepLinkSearch?.openInbox === true && routeKind === "server"
@@ -4611,8 +4583,8 @@ export default function ChatView(props: ChatViewProps) {
                   detailLoading={threadDetailLoading}
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
-                  deepLinkRequest={deepLinkRequest}
-                  deepLinkHistory={deepLinkHistory}
+                  deepLinkRequest={deepLink.request}
+                  onDeepLinkSettled={deepLink.settle}
                   onCiteAssistantText={citeAssistantTextStable}
                   getShortcutContext={getShortcutContextStable}
                   {...(sideChat.available && sideChatDisabledReason === null

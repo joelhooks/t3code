@@ -597,6 +597,7 @@ export interface ThreadFeedProps {
   readonly anchorMessageId: MessageId | null;
   /** A message to scroll to once it is in the feed; see `onJumpedToMessage`. */
   readonly jumpToMessageId?: MessageId | null;
+  readonly jumpRequestKey?: string | undefined;
   readonly onJumpedToMessage?: () => void;
   /** Open at the last user message instead of the end. */
   readonly openAtLastUserMessage?: boolean;
@@ -4313,7 +4314,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   >(null);
   const reflowFrameRef = useRef<number | null>(null);
   const reduceMotion = useReduceMotionEnabled();
-  const [highlightedJumpMessageId, setHighlightedJumpMessageId] = useState<MessageId | null>(null);
+  const [highlightedJump, setHighlightedJump] = useState<{
+    messageId: MessageId;
+    key: string;
+  } | null>(null);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending jump highlight timer on thread switch or unmount
   useEffect(
@@ -5307,7 +5311,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   if (props.jumpToMessageId && openAnchorMessageId) setOpenAnchorMessageId(null);
   const jumpToMessageId = props.jumpToMessageId ?? openAnchorMessageId ?? null;
   const jumpsToOpenAnchor = !props.jumpToMessageId && jumpToMessageId !== null;
-  const jumpReady = !!jumpToMessageId && loadedListKey === feedThreadKey;
+  // The history subscription can find a target before the timeline projection reaches the list.
+  const jumpReady =
+    !!jumpToMessageId &&
+    loadedListKey === feedThreadKey &&
+    (jumpsToOpenAnchor ||
+      props.feed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId)));
   if (jumpReady && revealedMessageId !== jumpToMessageId) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
@@ -5457,7 +5466,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupFoldRowId,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
-    highlightedJumpMessageId,
+    highlightedJump,
   };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
@@ -5512,12 +5521,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           if (jumpHighlightTimerRef.current !== null) {
             clearTimeout(jumpHighlightTimerRef.current);
           }
-          setHighlightedJumpMessageId(jumpToMessageId);
+          setHighlightedJump({
+            messageId: jumpToMessageId,
+            key: props.jumpRequestKey ?? jumpToMessageId,
+          });
           jumpHighlightTimerRef.current = setTimeout(() => {
             jumpHighlightTimerRef.current = null;
-            setHighlightedJumpMessageId((current) =>
-              current === jumpToMessageId ? null : current,
-            );
+            setHighlightedJump(null);
           }, JUMP_HIGHLIGHT_DURATION_MS);
         }
         props.onJumpedToMessage?.();
@@ -5532,7 +5542,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   useEffect(() => {
     if (jumpIndex !== null) return landJump(jumpIndex);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Jumping to a different message whose row index is unchanged must still land the jump.
-  }, [jumpToMessageId, jumpIndex]);
+  }, [jumpToMessageId, jumpIndex, props.jumpRequestKey]);
 
   const viewportRef = useRef<ViewInstance>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this feed so read aloud can scroll the word it reads into view
@@ -6354,10 +6364,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ) : null}
         </PlayableMediaVisibility>
       </MessageImageGalleryScope>
-      {highlightedJumpMessageId !== null &&
-      threadFeedEntryMatchesSource(info.item, highlightedJumpMessageId) ? (
+      {highlightedJump !== null &&
+      threadFeedEntryMatchesSource(info.item, highlightedJump.messageId) ? (
         <MessageJumpHighlight
-          key={`jump-highlight:${info.item.id}:${highlightedJumpMessageId}`}
+          key={`jump-highlight:${info.item.id}:${highlightedJump.key}`}
           reduceMotion={reduceMotion}
         />
       ) : null}

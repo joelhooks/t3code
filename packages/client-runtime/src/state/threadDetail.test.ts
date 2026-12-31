@@ -20,6 +20,7 @@ import type {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -37,7 +38,12 @@ import {
 } from "./threadDetail.ts";
 import { deriveThreadStructureRuntime } from "./threadExecution.ts";
 import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
-import { EMPTY_ENVIRONMENT_THREAD_STATE, ThreadSyncError } from "./threadState.ts";
+import { createThreadJumpHistoryAtom, type ThreadJumpHistory } from "./threadJumpHistory.ts";
+import {
+  type EnvironmentThreadState,
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  ThreadSyncError,
+} from "./threadState.ts";
 
 const later = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
 
@@ -185,6 +191,115 @@ describe("lastVisitedAtAtom", () => {
     unmountQuiet();
     unmountVisit();
     registry.dispose();
+  });
+});
+
+describe.each(["message", "preview"] as const)("?%s history on web and mobile", (kind) => {
+  const target =
+    kind === "message"
+      ? { kind, messageId: MessageId.make("message-assistant") }
+      : { kind, attachmentId: "report" };
+  const ref = { environmentId: EnvironmentId.make("env"), threadId: v2ThreadId };
+  const found = withItem(
+    kind === "message"
+      ? assistant
+      : {
+          ...assistant,
+          type: "dynamic_tool",
+          status: "completed",
+          toolName: "html_render",
+          input: {},
+          output: { htmlRender: { attachmentId: "report", title: "Chart", height: 240 } },
+        },
+  );
+  const live: EnvironmentThreadState = {
+    ...EMPTY_ENVIRONMENT_THREAD_STATE,
+    status: "live",
+    data: Option.some(v2Projection),
+  };
+  const missing = { _tag: "failed", message: "This is no longer in the chat." };
+  const tooFar = {
+    _tag: "failed",
+    message: "This is too far back to jump to. Scroll up to find it.",
+  };
+
+  function search(initial: EnvironmentThreadState, fail = false) {
+    const registry = AtomRegistry.make();
+    const state = Atom.make(initial);
+    let pages = 0;
+    const history = createThreadJumpHistoryAtom(() => state, {
+      label: "load page",
+      run: () =>
+        Effect.sync(() => {
+          pages++;
+          return fail
+            ? ({ _tag: "error", message: "offline" } as const)
+            : ({ _tag: "loaded" } as const);
+        }),
+    });
+    const outcomes: ThreadJumpHistory[] = [];
+    const settled = Promise.withResolvers<ThreadJumpHistory>();
+    const start = (key: string) =>
+      registry.subscribe(
+        history({ ...ref, ...target, key }),
+        (value) => {
+          if (value._tag === "loading") return;
+          outcomes.push(value);
+          settled.resolve(value);
+        },
+        { immediate: true },
+      );
+    return {
+      start,
+      outcomes,
+      settled: settled.promise,
+      get pages() {
+        return pages;
+      },
+      update: (next: EnvironmentThreadState) => registry.set(state, next),
+      [Symbol.dispose]: () => registry.dispose(),
+    };
+  }
+
+  it("waits for sync and lands only the latest activation when the target arrives", async () => {
+    using jump = search({ ...live, unconfirmed: true });
+    const stop = jump.start("first");
+    await Promise.resolve();
+    expect(jump.outcomes).toEqual([]);
+    stop();
+    jump.start("repeat");
+    jump.update({
+      ...live,
+      status: "synchronizing",
+      history: { ...live.history, error: "offline" },
+    });
+    await Promise.resolve();
+    expect(jump.outcomes).toEqual([]);
+    jump.update({ ...live, data: Option.some(found), unconfirmed: true });
+    expect(jump.outcomes).toEqual([]);
+    jump.update({ ...live, data: Option.some(found) });
+    expect(await jump.settled).toMatchObject({ _tag: "found" });
+    expect(jump.outcomes).toHaveLength(1);
+    expect(jump.pages).toBe(0);
+  });
+
+  it("only calls a target missing when the whole chat loaded without error", async () => {
+    using complete = search(live);
+    complete.start("gone");
+    expect(await complete.settled).toEqual(missing);
+    using failed = search({ ...live, history: { ...live.history, error: "offline" } });
+    failed.start("error");
+    expect(await failed.settled).toEqual(tooFar);
+    const gap = { seamItemId: "row", ordinal: 42, afterOrdinal: 1, cursor: "gap" };
+    const partial = { ...live, history: { ...live.history, gaps: [gap] } };
+    using interrupted = search(partial, true);
+    interrupted.start("interrupted");
+    expect(await interrupted.settled).toEqual(tooFar);
+    expect(interrupted.pages).toBe(1);
+    using capped = search(partial);
+    capped.start("capped");
+    expect(await capped.settled).toEqual(tooFar);
+    expect(capped.pages).toBe(10);
   });
 });
 

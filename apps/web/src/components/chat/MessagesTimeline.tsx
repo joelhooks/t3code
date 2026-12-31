@@ -185,7 +185,6 @@ import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 import {
   timelineEntryMatchesDeepLink,
   timelineRowMatchesDeepLink,
-  type ThreadDeepLinkHistory,
   type ThreadDeepLinkRequest,
 } from "./threadDeepLink";
 
@@ -289,7 +288,7 @@ interface MessagesTimelineProps {
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
   deepLinkRequest?: ThreadDeepLinkRequest | null;
-  deepLinkHistory?: ThreadDeepLinkHistory;
+  onDeepLinkSettled?: (request: ThreadDeepLinkRequest) => void;
   onCiteAssistantText?: (
     citation: AssistantCitation,
     sourceAnchor?: AssistantCitationSourceAnchor,
@@ -445,7 +444,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
   deepLinkRequest = null,
-  deepLinkHistory = { _tag: "loading" },
+  onDeepLinkSettled,
   onCiteAssistantText,
   getShortcutContext,
   onAskAssistantTextInSideChat,
@@ -578,6 +577,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     () => new Map(),
   );
   const [fullscreenAppRowId, setFullscreenAppRowId] = useState<string | null>(null);
+  const [settledDeepLink, setSettledDeepLink] = useState<ThreadDeepLinkRequest | null>(null);
+  const settledDeepLinkKey = settledDeepLink?.key;
   let paintedRunFolds = runFolds;
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
   let paintedExpandedAttemptIds = expandedAttemptIds;
@@ -587,6 +588,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     : listState;
   if (identityChanged) {
     setPlayingAudioRows(new Map());
+    setSettledDeepLink(null);
     setListState({
       identity: listIdentityKey,
       rememberedPosition,
@@ -685,9 +687,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
+  // Keep a linked assistant reply visible in Zen after the router consumes the query.
+  const revealedLink = deepLinkRequest ?? settledDeepLink;
   const revealedMessageId =
     citationRequest?.citation.messageId ??
-    (deepLinkRequest?.kind === "message" ? deepLinkRequest.messageId : null);
+    (revealedLink?.kind === "message" ? revealedLink.messageId : null);
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId(
@@ -767,9 +771,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [deepLinkExpandedFor, setDeepLinkExpandedFor] = useState<string | null>(null);
   if (!deepLinkRequest && deepLinkExpandedFor !== null) setDeepLinkExpandedFor(null);
   const deepLinkedEntry =
-    deepLinkRequest &&
-    deepLinkExpandedFor !== deepLinkRequest.key &&
-    deepLinkHistory._tag !== "exhausted"
+    deepLinkRequest && deepLinkExpandedFor !== deepLinkRequest.key
       ? timelineEntries.find((entry) => timelineEntryMatchesDeepLink(entry, deepLinkRequest))
       : undefined;
   if (deepLinkRequest && deepLinkedEntry) {
@@ -1063,11 +1065,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCitationListLoad();
     setFindListReady(true);
   };
-  const [settledDeepLinkKey, setSettledDeepLinkKey] = useState<string | null>(null);
-  const [highlightedDeepLinkRowId, setHighlightedDeepLinkRowId] = useState<string | null>(null);
+  const [landedDeepLinkRowId, setLandedDeepLinkRowId] = useState<string | null>(null);
   const [autoOpenHtmlRender, setAutoOpenHtmlRender] = useState<AutoOpenHtmlRenderRequest | null>(
     null,
   );
+  const highlightedDeepLinkRowId =
+    deepLinkRequest && deepLinkRequest.key !== settledDeepLinkKey ? null : landedDeepLinkRowId;
   const deepLinkHighlightTimerRef = useRef<number | null>(null);
   const deepLinkRowIndex =
     deepLinkRequest !== null && settledDeepLinkKey !== deepLinkRequest.key
@@ -1075,9 +1078,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : -1;
   const deepLinkTargetRow = deepLinkRowIndex >= 0 ? (rows[deepLinkRowIndex] ?? null) : null;
   const deepLinkPositioning =
-    deepLinkRequest !== null &&
-    settledDeepLinkKey !== deepLinkRequest.key &&
-    deepLinkHistory._tag !== "exhausted";
+    deepLinkRequest !== null && settledDeepLinkKey !== deepLinkRequest.key;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending deep-link highlight timer on unmount
   useEffect(
     () => () => {
@@ -1088,55 +1089,57 @@ const ConversationTimeline = memo(function ConversationTimeline({
     },
     [],
   );
-  const landDeepLinkJump = useEffectEvent(
-    (index: number, rowId: string, request: ThreadDeepLinkRequest) => {
-      const list = listRef.current;
-      if (!list) return;
-      let cancelled = false;
-      navigateTimeline();
-      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      void Promise.resolve(
-        list.scrollToIndex({
-          index,
-          viewPosition: 0.2,
-          animated: !reducedMotion,
-        }),
-      ).then(() => {
-        if (cancelled || listRef.current !== list) return;
-        setSettledDeepLinkKey(request.key);
-        if (deepLinkHighlightTimerRef.current !== null) {
-          window.clearTimeout(deepLinkHighlightTimerRef.current);
-        }
-        setHighlightedDeepLinkRowId(rowId);
-        deepLinkHighlightTimerRef.current = window.setTimeout(() => {
-          deepLinkHighlightTimerRef.current = null;
-          setHighlightedDeepLinkRowId((current) => (current === rowId ? null : current));
-        }, 1_500);
-        if (request.kind === "preview") {
-          setAutoOpenHtmlRender({
-            attachmentId: request.attachmentId,
-            requestKey: request.key,
-          });
-        }
-      });
-      return () => {
-        cancelled = true;
-      };
-    },
-  );
+  const landDeepLinkJump = useEffectEvent((index: number, rowId: string) => {
+    const request = deepLinkRequest;
+    const list = listRef.current;
+    if (!list || !request) return;
+    let cancelled = false;
+    navigateTimeline();
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    void Promise.resolve(
+      list.scrollToIndex({
+        index,
+        viewPosition: 0.2,
+        animated: !reducedMotion,
+      }),
+    ).then(() => {
+      if (cancelled || listRef.current !== list) return;
+      setSettledDeepLink(request);
+      onDeepLinkSettled?.(request);
+      if (deepLinkHighlightTimerRef.current !== null) {
+        window.clearTimeout(deepLinkHighlightTimerRef.current);
+      }
+      setLandedDeepLinkRowId(rowId);
+      deepLinkHighlightTimerRef.current = window.setTimeout(() => {
+        deepLinkHighlightTimerRef.current = null;
+        setLandedDeepLinkRowId((current) => (current === rowId ? null : current));
+      }, 1_500);
+      if (request.kind === "preview") {
+        setAutoOpenHtmlRender({
+          attachmentId: request.attachmentId,
+          requestKey: request.key,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+  const jumpKey = deepLinkRequest?.key;
+  const targetRowId = deepLinkTargetRow?.id;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls to the ?message= or ?preview= target row once it mounts in LegendList
   useEffect(() => {
     if (
-      deepLinkRequest === null ||
-      settledDeepLinkKey === deepLinkRequest.key ||
+      jumpKey === undefined ||
+      settledDeepLinkKey === jumpKey ||
       !findListReady ||
-      deepLinkTargetRow === null ||
+      targetRowId === undefined ||
       deepLinkRowIndex < 0
     ) {
       return;
     }
-    return landDeepLinkJump(deepLinkRowIndex, deepLinkTargetRow.id, deepLinkRequest);
-  }, [deepLinkRequest, deepLinkRowIndex, deepLinkTargetRow, findListReady, settledDeepLinkKey]);
+    return landDeepLinkJump(deepLinkRowIndex, targetRowId);
+  }, [jumpKey, deepLinkRowIndex, targetRowId, findListReady, settledDeepLinkKey]);
   const onAutoOpenHtmlRenderConsumed = useStableCallback((requestKey: string) => {
     setAutoOpenHtmlRender((current) => (current?.requestKey === requestKey ? null : current));
   });

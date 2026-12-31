@@ -4010,6 +4010,8 @@
   "dd07bcf545851ad4": "Could not send feedback to OpenAI",
   "b194c0c461e28712": ["Feedback sent to OpenAI.\n\nThread ID: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["Could not send feedback to OpenAI.\n\n", ["errorMessage"]],
+  "fa60533754555b79": "This is too far back to jump to. Scroll up to find it.",
+  "7bba83f69185a73e": "This is no longer in the chat.",
   "99176868269d7231": "More",
   "945d51eefb352167": "A guest sent this thread a message. Review it before snoozing the thread.",
   "9d8419ae066f8832": "Reorder",

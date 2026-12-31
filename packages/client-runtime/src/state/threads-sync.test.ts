@@ -1036,6 +1036,44 @@ describe("EnvironmentThreads", () => {
     );
 
     it.effect(
+      "lets a deep link count each page even when history would continue automatically",
+      () =>
+        Effect.gen(function* () {
+          const requests: string[] = [];
+          const harness = yield* makeHarness({
+            cached: cachedItem(command("tail", "completed", 0, 4)),
+            cachedHistory: { historyCursor: "3", hasMoreHistory: true },
+            historyHttpClient: HttpClient.make((request, url) => {
+              const cursor = url.searchParams.get("cursor")!;
+              requests.push(cursor);
+              const item = command(`work-${cursor}`, "completed", 0, Number(cursor));
+              return Effect.succeed(
+                historyPage(
+                  request,
+                  [localRow(item, 0)],
+                  cursor === "1" ? null : String(Number(cursor) - 1),
+                  true,
+                ),
+              );
+            }),
+          });
+          expect(yield* harness.loadEarlier(undefined, { singlePage: true })).toEqual({
+            _tag: "loaded",
+          });
+          expect(requests).toEqual(["3"]);
+          expect(yield* harness.loadEarlier("target", { singlePage: true, detach: true })).toEqual({
+            _tag: "loaded",
+          });
+          expect(requests).toEqual(["3", "2"]);
+          expect((yield* SubscriptionRef.get(harness.threadState)).history).toMatchObject({
+            loading: false,
+            historyCursor: "1",
+            hasMoreHistory: true,
+          });
+        }),
+    );
+
+    it.effect(
       "caps automatic history continuation per Load earlier click and resumes on the next click",
       () =>
         Effect.gen(function* () {

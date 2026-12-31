@@ -92,6 +92,7 @@ import {
   restoreDraftLinkState,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
+  takeThreadJumpLink,
 } from "./lib/appLinking";
 import { createInAppLinkHandler, withShortLinks } from "./lib/shortLinksLinking";
 import { registerInAppLinkHandler } from "./lib/openExternalUrl";
@@ -185,6 +186,7 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
     (state) => restoreDraftLinkState(state, path),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),
     (state) => takeInboxDeepLink(state, requestDecisionInboxDeepLink),
+    takeThreadJumpLink,
     takeThreadPromptLink,
     takeNewTaskPromptLink,
     withoutPairingTarget,

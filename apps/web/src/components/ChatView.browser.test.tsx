@@ -54,6 +54,7 @@ import { cdp, commands, page, userEvent } from "vite-plus/test/browser";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import appStyles from "~/index.css?inline";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -88,6 +89,7 @@ import {
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
+  projectionOf,
   pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
@@ -95,6 +97,8 @@ import {
   type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { toastManager } from "./ui/toast";
+import { webDeepLinkNavigateOptions } from "./chat/threadDeepLink";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
 import { act, fakeTimers, stubGlobal } from "../../test/render";
 
@@ -2023,6 +2027,136 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
     expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
   );
   await expect.element(search).not.toBeInTheDocument();
+});
+
+it.each(["message", "preview"] as const)(
+  "lands ?%s once after sync, then again on every click",
+  async (kind) => {
+    const style = document.createElement("style");
+    style.textContent = appStyles;
+    document.head.append(style);
+    onTestFinished(() => style.remove());
+    await page.viewport(1400, 900);
+    const thread = threadWithHistory(`jump-${kind}`, 6);
+    const path = `/${ENVIRONMENT_ID}/${thread.id}`;
+    const url = `${window.location.origin}/threads${path}`;
+    const messageId = MessageId.make(`${thread.id}-user-0`);
+    const items = thread.items.map((item, index) => {
+      if (index === 1 && item.type === "assistant_message")
+        return {
+          ...item,
+          type: "dynamic_tool" as const,
+          toolName: "mcp__t3-code__html_render",
+          input: {},
+          output: { htmlRender: { attachmentId: "chart.html", title: "Chart", height: 200 } },
+        };
+      if (index === thread.items.length - 1 && item.type === "assistant_message") {
+        return {
+          ...item,
+          text: `[See chart](${url}?preview=chart.html) [See message](${url}?message=${messageId})`,
+        };
+      }
+      return item;
+    });
+    using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+      Effect.succeed({ relativeUrl: "data:text/html,Chart", expiresAt: Number.MAX_SAFE_INTEGER }),
+    );
+    const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    const sync = Promise.withResolvers<void>();
+    using _environment = installFakeEnvironment([thread]);
+    using _subscription = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
+      Stream.unwrap(
+        Effect.promise(async () => {
+          await sync.promise;
+          return Stream.make(
+            {
+              kind: "snapshot",
+              snapshotSequence: 1,
+              projection: projectionOf({ ...thread, items }),
+            },
+            { kind: "synchronized" },
+          ).pipe(Stream.concat(Stream.never));
+        }),
+      ),
+    );
+    using add = vi.spyOn(toastManager, "add");
+    const target = kind === "preview" ? "chart.html" : messageId;
+    await using app = await openApp(`${path}?${kind}=${target}`);
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(environmentThreadDetails.catchingUpAtom(ref))).toBe(true),
+    );
+    await app.router.navigate(
+      webDeepLinkNavigateOptions(
+        kind === "preview"
+          ? { ...ref, kind: "thread-preview", attachmentId: target }
+          : { ...ref, kind: "thread-message", messageId },
+      ),
+    );
+    expect(app.router.history.location.href).toBe(`${path}?${kind}=${target}`);
+    expect(
+      add.mock.calls.filter(([toast]) => String(toast.title).startsWith("This is ")),
+    ).toHaveLength(0);
+    const settlements: string[] = [];
+    const unsubscribe = app.router.history.subscribe(({ location, action }) => {
+      if (action.type === "REPLACE" && location.href === path) settlements.push(location.href);
+    });
+    onTestFinished(unsubscribe);
+    sync.resolve();
+    const dialog = page.getByRole("dialog", { name: "Expanded Chart preview" });
+    for (let click = 0; click <= 3; click++) {
+      if (click > 0)
+        await userEvent.click(
+          page.getByRole("link", { name: kind === "preview" ? "See chart" : "See message" }),
+        );
+      if (kind === "preview") {
+        await expect.element(dialog).toBeVisible();
+        await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+        await expect.element(dialog).not.toBeInTheDocument();
+        await expect.element(page.getByTitle("Chart")).toBeInViewport();
+      } else {
+        await expect.element(page.getByText(`${thread.id}: question 0`)).toBeInViewport();
+        await vi.waitFor(() =>
+          expect(
+            document.querySelector(`[data-message-id="${messageId}"][data-deep-link-highlighted]`),
+          ).not.toBeNull(),
+        );
+      }
+      await vi.waitFor(() => expect(settlements).toHaveLength(click + 1));
+      expect(app.router.history.location.href).toBe(path);
+    }
+  },
+);
+
+it.each(["message", "preview"])("consumes a failed ?%s link with one notice", async (kind) => {
+  for (const [folded, title] of [
+    [true, "This is too far back to jump to. Scroll up to find it."],
+    [false, "This is no longer in the chat."],
+  ] as const) {
+    const thread = threadWithHistory(`missing-${kind}-${folded}`, 1);
+    const path = `/${ENVIRONMENT_ID}/${thread.id}`;
+    // The fake environment rejects history requests, including this deferred turn.
+    const items = folded
+      ? thread.items.map((item) =>
+          item.type === "user_message"
+            ? {
+                ...item,
+                deferredWork: {
+                  cursor: "earlier",
+                  itemCount: 1,
+                  lastOrdinal: 1,
+                  deferredTurn: true as const,
+                },
+              }
+            : item,
+        )
+      : thread.items;
+    using _environment = installFakeEnvironment([{ ...thread, items }]);
+    using add = vi.spyOn(toastManager, "add");
+    await using app = await openApp(`${path}?${kind}=missing`);
+    await vi.waitFor(() => expect(app.router.history.location.href).toBe(path));
+    await app.router.invalidate();
+    expect(add.mock.calls.filter(([toast]) => toast.title === title)).toHaveLength(1);
+  }
 });
 
 it("the Cite shortcut quotes HTML preview text when the last input in the chat was a click", async () => {

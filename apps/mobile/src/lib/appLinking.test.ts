@@ -1,6 +1,10 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  finishThreadMessageJump,
+  pendingThreadJump,
+} from "@t3tools/client-runtime/thread-message-jump";
 import type { NavigationState } from "@react-navigation/native";
 import {
   buildAppLinkingPrefixes,
@@ -14,6 +18,7 @@ import {
   restoreDraftLinkState,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
+  takeThreadJumpLink,
   updateLinkedRoute,
 } from "./appLinking";
 
@@ -457,12 +462,45 @@ describe("takeCachedAndroidNotificationPath", () => {
   });
 });
 
-describe("file deep links", () => {
+describe("thread and file deep links", () => {
   const { getStateFromPath } = NodeModule.createRequire(
     NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
   )("@react-navigation/core") as {
     readonly getStateFromPath: typeof import("@react-navigation/native").getStateFromPath;
   };
+  it.each(["message", "preview"])(
+    "consumes ?%s on each tap without replaying a restored route",
+    (kind) => {
+      const key = "env-1:thread-1";
+      const tap = () =>
+        takeThreadJumpLink(
+          getStateFromPath(`threads/env-1/thread-1?${kind}=target`, {
+            screens: { Thread: "threads/:environmentId/:threadId" },
+          }),
+        );
+      const saved = tap();
+      const first = pendingThreadJump(key)!;
+      expect(first.target).toEqual(
+        kind === "message" ? { kind, messageId: "target" } : { kind, attachmentId: "target" },
+      );
+      expect(pendingThreadJump(key)).toBe(first);
+      expect(finishThreadMessageJump(key, first.key)).toBe(true);
+      takeThreadJumpLink(saved);
+      expect(pendingThreadJump(key)).toBeNull();
+
+      // A second tap while the thread syncs supersedes the first outstanding scroll.
+      tap();
+      const waiting = pendingThreadJump(key)!;
+      tap();
+      const latest = pendingThreadJump(key)!;
+      expect(new Set([first.key, waiting.key, latest.key]).size).toBe(3);
+      expect(finishThreadMessageJump(key, waiting.key)).toBe(false);
+      expect(finishThreadMessageJump(key, latest.key)).toBe(true);
+      expect(finishThreadMessageJump(key, latest.key)).toBe(false);
+      expect(pendingThreadJump(key)).toBeNull();
+    },
+  );
+
   const screens = {
     ThreadFiles: "threads/:environmentId/:threadId/files",
     ThreadFile: `threads/:environmentId/:threadId/files/${FILE_PATH_LINK_PARAM}`,
