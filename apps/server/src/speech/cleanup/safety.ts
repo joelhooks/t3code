@@ -1,3 +1,5 @@
+import { graphemePrefix, graphemeSegmenter } from "@t3tools/shared/graphemes";
+
 import { DASHES, isCjk } from "./atoms.ts";
 import { bareCase, norm, number } from "./itn.ts";
 import {
@@ -520,7 +522,10 @@ const noWords = wordSet(
 const noVerbs = "stop avoid refus skip forbid prevent refrain prohibit disallow".split(" ");
 const noCues = wordSet("no nope nah");
 const cueWords = wordSet("wait sorry actually scratch that i mean hold on no rather make");
-const abbreviations = wordSet("mr mrs ms dr st vs etc prof jr sr inc ltd approx dept");
+const abbreviations = wordSet(
+  `mr mrs ms dr st vs etc prof jr sr inc ltd approx dept capt gen sgt lt col
+   jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thur thurs fri sat sun`,
+);
 const hesitations = wordSet("um umm uh uhh uhm er erm hm hmm mm mhm ah");
 const openers = wordSet("so okay ok well alright yeah");
 const unfinished = wordSet(
@@ -530,22 +535,42 @@ const unfinished = wordSet(
 
 // "Add, address" starts with a whole word, unlike "ren, rename".
 const shortWords = wordSet(
-  `act add aim app art ask bad ban bar bed bet bid big bit box bug bus buy bye can cap car
-   cat cut dad day dig do doc dog dry eat end eye far fit fix fly for fun gap gas get go hit
-   hot how hub in ice it job jog key kid kit lab law lay leg let lie log lot low man map may
-   me men mix mod mom mop net new now off old on one or out own pad pan par pay pen per pet
-   pin pop pot pro pub put ran raw red rip rob row rub run saw say sea see set sit six sky so
-   sub sum sun tag tap tax tea ten tie tip toe ton too top toy try two up use van vet war wax
-   way web wet win yes zip`,
+  `act add aim app art ask bad ban bar bed bet bid big bit box bug bus buy by bye can cap car
+   cat cut dad day dig do doc dog dry eat end eye far fax fit fix fly for fry fun gap gas get go
+   hit hot how hub in ice it job jog key kid kit lab law lay leg let lie log lot low man map may
+   me men mix mod mom mop nap net new now off old on one or out own pad pal pan par pat pay pen
+   per pet pin pop pot pro pub put ran raw red rip rob row rub run saw say sea see set sit six
+   sky so sub sum sun tag tap tax tea ten tie tip toe ton too top toy try two up use van vet war
+   wax way web wet who why win yes zip`,
 );
 
+// Swift classifies a Character by its first scalar. A combining mark stays with its letter.
+const isLetterOrNumber = (ch: string) => /^[\p{Alphabetic}\p{N}]/u.test(ch);
+const graphemes = (word: string) =>
+  /^\p{ASCII}*$/u.test(word)
+    ? chars(word)
+    : Array.from(graphemeSegmenter().segment(word), ({ segment }) => segment);
+
+function plainWord(word: string) {
+  const lower = graphemes(word.toLowerCase()).map((ch) => ("’‘ʼ′´`".includes(ch) ? "'" : ch));
+  const start = lower.findIndex(isLetterOrNumber);
+  return start < 0 ? "" : lower.slice(start, lower.findLastIndex(isLetterOrNumber) + 1).join("");
+}
+
 function saysNo(plain: ReadonlyArray<string>, i: number) {
-  const word = plain[i]!;
+  // Words can hang together, as in "don't…merge" or "--no-verify".
+  const parts = graphemes(plain[i]!)
+    .map((ch) => (isLetterOrNumber(ch) || ch === "'" ? ch : " "))
+    .join("")
+    .split(/ +/);
   return (
-    noWords.has(word) ||
-    word.endsWith("n't") ||
-    noVerbs.some((stem) => word.startsWith(stem)) ||
-    (word === "hold" && plain[i + 1] === "off")
+    parts.some(
+      (part) =>
+        noWords.has(part) ||
+        part.endsWith("n't") ||
+        noVerbs.some((stem) => graphemePrefix(part, stem.length) === stem),
+    ) ||
+    (parts.at(-1) === "hold" && plain[i + 1] === "off")
   );
 }
 
@@ -616,7 +641,7 @@ function isStutter(
 
 function keepNearNo(words: ReadonlyArray<string>, actions: Action[]) {
   if (actions.every((action) => action === "keep")) return 0;
-  const plain = words.map(apostrophe);
+  const plain = words.map(plainWord);
   const guarded = nearNo(words, plain, actions);
   let restored = 0;
   let start = 0;
