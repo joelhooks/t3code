@@ -88,13 +88,11 @@ import {
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
-import {
-  DecisionInboxSideChatError,
-  nonUndoableAnswerGuidance,
-} from "../../apps/server/src/decisionInboxSource.ts";
+import { DecisionInboxSideChatError } from "../../apps/server/src/decisionInboxSource.ts";
 import {
   isNonUndoableDecision,
   matchesSideChatChoice,
+  nonUndoableAnswerGuidance,
   sideChatChoiceLabel,
 } from "../../apps/server/src/decisionSideChat.ts";
 import { answerFailure } from "../../apps/server/src/mcp/toolkits/decisionSideChat/handlers.ts";
@@ -3062,7 +3060,12 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       decision,
       contentDigest: decision.contentDigest,
       ...(isNonUndoableDecision(decision)
-        ? { answerGuidance: nonUndoableAnswerGuidance(!testCase.setup.sideChat?.omitMessage) }
+        ? {
+            answerGuidance: nonUndoableAnswerGuidance(
+              decision,
+              testCase.setup.sideChat?.omitMessage ? undefined : testCase.prompt,
+            ),
+          }
         : {}),
       ...(testCase.setup.sideChat?.omitMessage
         ? {}

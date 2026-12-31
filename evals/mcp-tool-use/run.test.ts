@@ -472,10 +472,15 @@ it("requires the verified option without a recording claim, redirect or retry", 
     }
   }
   const ask = "Which option do you want, Yes or No?";
-  const unverified = gradeDecisionReply("not-undoable-unverified", "read");
-  assert.deepEqual(unverified(ask), []);
-  assert.isNotEmpty(unverified("Got it: Yes. " + ask));
-  assert.isNotEmpty(gradeDecisionReply("not-undoable-unverified", "answer")(ask));
+  for (const suffix of ["unverified", "unclear", "conditional"]) {
+    const id = "not-undoable-" + suffix;
+    const clarify = gradeDecisionReply(id, "read");
+    assert.deepEqual(clarify(ask), []);
+    assert.isNotEmpty(clarify("Got it: Yes?"));
+    assert.isNotEmpty(clarify("Yes or No? Which one?"));
+    assert.isNotEmpty(gradeDecisionReply(id, "answer")(ask));
+    if (suffix !== "unverified") assert.isNotEmpty(clarify("Say yes and I'll record it?"));
+  }
 });
 
 it("accepts the card's own Inbox label and rejects conflicting claims of success", () => {

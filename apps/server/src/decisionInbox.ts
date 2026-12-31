@@ -84,7 +84,6 @@ import {
   decisionItemKey,
   findAnsweredDecisionEntry,
   findPendingDecisionEntry,
-  nonUndoableAnswerGuidance,
   normalizeDecisionInbox,
   readIsoTime,
   type DecisionInboxPendingLogEntry,
@@ -103,10 +102,12 @@ import {
 import {
   boundTo,
   currentSideChatTerms,
+  isBareYes,
   isNonUndoableDecision,
   isSideChatCloseRequest,
   isSideChatQuestion,
   matchesSideChatChoice,
+  nonUndoableAnswerGuidance,
   sideChatChoiceLabel,
   namesSideChatEdit,
   matchesSideChatEdit,
@@ -201,6 +202,7 @@ class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("Decisio
     "thread",
     "answer_disabled",
     "ineligible_answer",
+    "missing_answer",
     "not_undoable",
     "unclear_answer",
   ]),
@@ -1519,7 +1521,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const answerUnlocked = Effect.fn("DecisionInbox.answer")(function* (
     request: DecisionInboxAnswerRequest,
     principal?: EnvironmentSessionPrincipalShape,
-    sideChat?: SideChatAnswer,
+    sideChat?: SideChatAnswer & { readonly words: string },
   ) {
     const source = yield* loadAnswer(request);
     const { itemId, threadId } = request;
@@ -1531,6 +1533,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       const state = terminalState(record);
       if (state === "closed")
         return yield* new DecisionInboxItemClosedError({ itemId, status: "resolved" });
+      if (!state && record.reversible?.value === true && isBareYes(sideChat.words))
+        return yield* new DecisionChatError({ reason: "missing_answer" });
       if (state === "answered") {
         const existing = yield* ownsAnswer(record, sideChat);
         if (
@@ -1662,7 +1666,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           current?.itemId !== itemId ||
           current.project !== item.project ||
           current.latest?.messageId !== messageId ||
-          !currentSideChatTerms(item, source.record, current.latest) ||
+          !currentSideChatTerms(
+            item,
+            source.record,
+            current.latest,
+            source.record.reversible?.value === true ? "write" : "acknowledge",
+          ) ||
           !request.submissionKey ||
           !(yield* matchesRead(
             request.submissionKey,
@@ -2019,17 +2028,20 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       isNonUndoableDecision(decision) &&
       record.need === "decision" &&
       !terminalState(record) &&
-      !record.closing;
+      !record.closing &&
+      (yield* client.sideChatEnabled("sideChatAnswers"));
     const latest =
       chat?.itemId === decision.itemId &&
       chat.project === decision.project &&
       chat.latest &&
-      (!needsGuidance || currentSideChatTerms(decision, record, chat.latest))
+      (!needsGuidance || currentSideChatTerms(decision, record, chat.latest, "acknowledge"))
         ? chat.latest
         : undefined;
+    let used = false;
     if (latest) {
-      const { submissionKey } = yield* chatIds(input.threadId, latest.messageId);
-      yield* Cache.set(readWords, submissionKey, {
+      const ids = yield* chatIds(input.threadId, latest.messageId);
+      used = needsGuidance && (yield* alreadyUsed(record, latest.messageId, ids));
+      yield* Cache.set(readWords, ids.submissionKey, {
         hash: yield* sha256(latest.words),
         card: decisionItemKey(decision),
         revision: decision.cardRevision,
@@ -2041,7 +2053,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return {
       decision,
       contentDigest: decision.contentDigest ?? hashDecisionContent(decision),
-      ...(needsGuidance ? { answerGuidance: nonUndoableAnswerGuidance(!!latest) } : {}),
+      ...(needsGuidance && !used
+        ? { answerGuidance: nonUndoableAnswerGuidance(decision, latest?.words) }
+        : {}),
       ...(latest ? { messageId: latest.messageId, words: latest.words } : {}),
     };
   });
@@ -2083,7 +2097,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         contentDigest: input.contentDigest,
       },
       undefined,
-      input,
+      { ...input, words: chat.latest.words },
     ).pipe(
       Effect.mapError((cause) => {
         const refused = (

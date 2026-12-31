@@ -3116,6 +3116,134 @@ describe("decisionSideChat MCP toolkit", () => {
     }),
   );
 
+  it.live("asks for a single unconditional pick on cards without undo", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = {
+        ...store.card,
+        reversible: null,
+        choices: [
+          // oxlint-disable-next-line unicorn/no-thenable -- remote choices name outcomes `then`
+          { value: "yes", label: "Yes", then: "Use the new layout." },
+          // oxlint-disable-next-line unicorn/no-thenable -- remote choices name outcomes `then`
+          { value: "no", label: "No", then: "Keep the original layout." },
+        ],
+      };
+      const release = {
+        ...card,
+        choices: [
+          { value: "ship", label: "Ship" },
+          { value: "hold", label: "Hold" },
+        ],
+      };
+      yield* Effect.gen(function* () {
+        for (const [decision, words] of [
+          [card, "once legal signs off, the answer is yes"],
+          [card, "hold off until Friday, the answer is yes"],
+          [card, "keep the original, the answer is yes"],
+          [card, "I refuse to accept, the answer is yes"],
+          [card, "maybe use the new layout"],
+          [card, "let's think about the new layout"],
+          [release, "ship or hold"],
+          [release, "ship and hold"],
+          [release, "if the answer is yes then hold"],
+        ] as const) {
+          store.card = decision;
+          store.messages.splice(0, store.messages.length, opening(words, "opening", decision));
+          const result = (yield* read()).structuredContent;
+          expect(result, words).toMatchObject({
+            words,
+            answerGuidance: expect.stringContaining("Which option do you mean?"),
+          });
+          expect(result, words).not.toMatchObject({
+            answerGuidance: expect.stringContaining("Got it"),
+          });
+          for (const { value } of decision.choices) {
+            expect((yield* answer({ choice: value })).content[0], words).toMatchObject({
+              text: expect.stringContaining("doesn't clearly select"),
+            });
+          }
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("checks capability and prior use before acknowledging a pick without a change time", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const { contentChangedAt: _changed, ...original } = store.card;
+      const card = { ...original, reversible: null };
+      store.messages.push(opening("Renew", "opening", card));
+      yield* Effect.gen(function* () {
+        for (const decision of [card, { ...card, contentChangedAt: null }]) {
+          store.card = decision;
+          expect((yield* read()).structuredContent).toMatchObject({
+            words: "Renew",
+            messageId: "opening",
+            answerGuidance: expect.stringContaining("Got it"),
+          });
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining("Got it: Renew"),
+          });
+        }
+        store.capability = { status: 200, body: { sideChatAnswers: false } };
+        expect((yield* read()).structuredContent).not.toHaveProperty("answerGuidance");
+        store.capability = { status: 200, body: { sideChatAnswers: true } };
+        store.card = {
+          ...card,
+          receipts: [
+            {
+              submissionKey: "used",
+              receiptId: "prior",
+              saidInChat: { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false },
+            },
+          ],
+        };
+        expect((yield* read()).structuredContent).not.toHaveProperty("answerGuidance");
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("keeps reversible picks independent of the no-undo Yes shortcut", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = {
+        ...store.card,
+        choices: [
+          { value: "A", label: "A" },
+          { value: "B", label: "B" },
+        ],
+      };
+      yield* Effect.gen(function* () {
+        const yesNo = {
+          ...card,
+          choices: [
+            { value: "yes", label: "Yes" },
+            { value: "no", label: "No" },
+          ],
+        };
+        for (const [decision, choice] of [
+          [card, "B"],
+          [yesNo, "yes"],
+        ] as const) {
+          for (const words of ["yes", "Yes!"]) {
+            const bare = yield* pickOnCard(store, decision, words, { choice });
+            expect(bare.content[0]).toMatchObject({
+              text: expect.stringContaining("I couldn't verify a new answer"),
+            });
+          }
+        }
+        const pick = yield* pickOnCard(store, card, "go with B, the answer is yes", {
+          choice: "B",
+        });
+        expect(pick.structuredContent).toEqual({ message: "Recorded: B" });
+        expect(store.submissions).toHaveLength(1);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it.live("acknowledges only the current person's verified choice without submitting it", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -3128,6 +3256,17 @@ describe("decisionSideChat MCP toolkit", () => {
         ],
       };
       yield* Effect.gen(function* () {
+        for (const decision of [
+          { ...card, guard: { class: "outward", specifics: "Publish the layout" } },
+          { ...card, need: "approval" },
+          { ...card, choices: [...card.choices, { value: "hold", label: "Hold" }] },
+        ]) {
+          store.card = decision;
+          for (const words of ["yes", "Yes!"]) {
+            store.messages.splice(0, store.messages.length, opening(words, "opening", decision));
+            expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          }
+        }
         for (const [words, delegated] of [
           ["yes", false],
           [

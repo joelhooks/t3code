@@ -352,20 +352,24 @@ it("rejects invisible characters and line breaks in new or changed fields", () =
   expect(matchesSideChatEdit(item, { facts: [...facts, kept] }, "remove Cost")).toBe(false);
 });
 
-it("only treats a plain or emphatic yes as the Yes option on an unguarded decision without undo", () => {
+it("only expands an emphatic yes on an unguarded Yes/No decision without undo", () => {
   const options = [
-    { id: "use", label: "Yes", outcome: "Use the layout." },
-    { id: "keep", label: "No", outcome: "Keep the layout." },
+    { id: "use", label: "Yes", outcome: "Use the new layout." },
+    { id: "keep", label: "No", outcome: "Keep the original layout." },
   ];
   const question = { ...editable.choices[0], options };
   const card = { ...editable, choices: [question] };
-  for (const words of [
-    "yes",
-    "Yes!",
+  const emphatic = [
+    "the answer is still yes",
+    "the answer is always yes",
+    "we've talked about this and every time the answer is yes",
     "we've discussed this so many fucking times, and every single time the answer is fucking yes",
-  ]) {
+  ];
+  for (const words of ["yes", "Yes!", ...emphatic]) {
     expect(matchesSideChatChoice(card, { choice: "use" }, words), words).toBe(true);
     expect(matchesSideChatChoice(card, { choice: "keep" }, words), words).toBe(false);
+  }
+  for (const words of emphatic) {
     for (const other of [
       { ...card, reversible: { value: true, why: "Editable" } },
       { ...card, guard: { class: "outward", specifics: "Publish the layout" } },
@@ -375,8 +379,21 @@ it("only treats a plain or emphatic yes as the Yes option on an unguarded decisi
       expect(matchesSideChatChoice(other, { choice: "use" }, words), words).toBe(false);
     }
   }
-  for (const words of ["yes?", "not yes", "yes or no", "if we agree, the answer is yes"]) {
-    expect(matchesSideChatChoice(card, { choice: "use" }, words), words).toBe(false);
+  for (const words of [
+    "yes?",
+    "not yes",
+    "yes or no",
+    "if we agree, the answer is yes",
+    "someone said, the answer is yes",
+    "keep the original and use the new layout",
+    "yes, keep the original",
+    "use the new layout unless legal objects",
+    "I might use the new layout",
+    "I reject the new layout",
+    "don't use the new layout",
+  ]) {
+    for (const { id } of options)
+      expect(matchesSideChatChoice(card, { choice: id }, words), words).toBe(false);
   }
   expect(matchesSideChatChoice(editable, { choice: "hold" }, "hold or wait")).toBe(false);
 });

@@ -141,12 +141,6 @@ export const chatAnswerRefusals = {
   answer_denied: "The decision service refused permission to answer this card.",
 } as const;
 
-export function nonUndoableAnswerGuidance(verified: boolean) {
-  return verified
-    ? `For an answer here, skip all further tools. For a clear pick, delegation or a Yes on a Yes/No card, reply exactly with the chosen label: "${chatAnswerRefusals.not_undoable("<option>")}" If unclear, ask only "Which option do you mean?"`
-    : 'For an attempted answer without a verified message, skip all tools and ask only "Which option do you mean?"';
-}
-
 const chatEditRefusals = {
   edit_disabled: "Editing cards from chat is off or unavailable.",
   edit_guarded:
