@@ -91,6 +91,7 @@ import {
 } from "./decisionInboxSource.ts";
 import {
   createRemoteDecisionInboxClient,
+  mapRemoteReversible,
   recoverRemoteAnswer,
   resolveRemoteDecisionInboxConfig,
   type RemoteDecisionInboxClient,
@@ -1658,6 +1659,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       let saidInChat: SaidInChat | undefined;
       if (sideChat) {
         const { threadId, messageId, delegated } = sideChat;
+        const reversible = item.reversible?.value;
         // Re-read after the remote lookup, under the same mutation lock as every other answer.
         const current = yield* readChat(threadId, item).pipe(Effect.orElseSucceed(() => undefined));
         if (
@@ -1668,13 +1670,13 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
             item,
             source.record,
             current.latest,
-            source.record.reversible?.value === true ? "write" : "acknowledge",
+            reversible === true ? "write" : "acknowledge",
           ) ||
           !request.submissionKey ||
           !(yield* matchesRead(
             request.submissionKey,
             current.latest.words,
-            source.record.reversible?.value === true ? undefined : source,
+            reversible === true ? undefined : source,
           )) ||
           chatNote(current.latest.words, delegated) !== request.note
         ) {
@@ -1682,9 +1684,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         }
         if (!matchesSideChatChoice(item, request.values, current.latest.words.trim(), delegated))
           return yield* new DecisionChatError({ reason: "unclear_answer" });
-        if (source.record.reversible?.value === false)
-          return yield* new DecisionChatError({ reason: "permanent" });
-        if (source.record.reversible?.value !== true)
+        if (reversible === false) return yield* new DecisionChatError({ reason: "permanent" });
+        if (reversible !== true)
           return yield* new DecisionChatError({
             reason: "not_undoable",
             choiceLabel: sideChatChoiceLabel(item, request.values),
@@ -2166,7 +2167,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         return;
       const entry = saved.personEdits.find((edit) => edit?.saidInChat?.messageId === messageId);
       if (entry?.saidInChat.threadId !== threadId || entry.saidInChat.delegated !== false) return;
-      return sideChatEditReceipt(entry, saved.reversible?.value === true, recovered);
+      return sideChatEditReceipt(
+        entry,
+        mapRemoteReversible(saved.reversible)?.value === true,
+        recovered,
+      );
     };
     // A retry may carry different wording and the original revision.
     if (

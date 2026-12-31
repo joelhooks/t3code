@@ -207,7 +207,7 @@ export interface RemoteCardRecord {
   readonly rows?: ReadonlyArray<RemoteCardRow>;
   readonly guard?: { readonly class: string; readonly specifics: string } | null;
   readonly specificsHash?: string | null;
-  readonly reversible?: { readonly value: boolean; readonly why?: string } | null;
+  readonly reversible?: unknown;
   readonly assumes?: ReadonlyArray<string>;
   readonly refs?: ReadonlyArray<unknown>;
   readonly facts?: ReadonlyArray<unknown> | null;
@@ -491,6 +491,13 @@ function mapRemoteSnoozeReason(raw: unknown): DecisionInboxSnoozeReason | undefi
   return raw === "later" || raw === "investigating" ? raw : undefined;
 }
 
+export function mapRemoteReversible(mark: unknown) {
+  if (mark == null) return;
+  return isRawRecord(mark) && mark.value === true
+    ? { value: true, why: readText(mark.why) ?? "" }
+    : { value: false, why: "" };
+}
+
 export function mapRemoteCardRecord(record: RemoteCardRecord): DecisionInboxItem | null {
   if (record.state === "proposed") return null;
   const itemId = readText(record.id);
@@ -572,10 +579,7 @@ export function mapRemoteCardRecord(record: RemoteCardRecord): DecisionInboxItem
     readText(record.asker.messageId) !== undefined
       ? { name: readText(record.asker.name)!, messageId: readText(record.asker.messageId)! }
       : undefined;
-  const reversible =
-    isRawRecord(record.reversible) && typeof record.reversible.value === "boolean"
-      ? { value: record.reversible.value, why: readText(record.reversible.why) ?? "" }
-      : undefined;
+  const reversible = mapRemoteReversible(record.reversible);
   const supersedes = readText(record.supersedes);
   const defaultOption = readText(record.defaultOption);
   const stakes = readText(record.stakes);

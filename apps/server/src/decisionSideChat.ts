@@ -514,10 +514,17 @@ function nonUndoablePick(item: DecisionInboxItem, text: string) {
   };
   const phrase = optionText(text);
   if (phrase === "later" || (/\byes\b/u.test(phrase) && /\bno\b/u.test(phrase))) return;
-  if (/\b(?:select|want|use) one(?:,? please)?$/u.test(phrase)) return;
+  const request = phrase.replace(/,? please$/u, "");
+  const polite = request.replace(/^yes, /u, "");
+  const selection = polite.replace(
+    /^(?:(?:let'?s )?go with|pick|choose|select|let'?s do|i want|use|take|make it) /u,
+    "",
+  );
+  if (delegatedPick(text, item)) return "delegated";
+  // "Take one" asks for a single option. "Take option one" identifies its position.
+  if (selection !== polite && selection === "one") return;
   const direct = named(phrase);
   if (direct !== undefined) return direct;
-  if (delegatedPick(text, item)) return "delegated";
   if (!choice) return;
 
   if (affirmativeAnswer.test(phrase) || /^(?:absolutely|hell|fuck) yes$/u.test(phrase)) {
@@ -532,13 +539,7 @@ function nonUndoablePick(item: DecisionInboxItem, text: string) {
     return;
   }
 
-  const request = phrase.replace(/,? please$/u, "");
-  const polite = request.replace(/^yes, /u, "");
   if (polite !== request && exactOption(choice, "yes").length) return;
-  const selection = polite.replace(
-    /^(?:(?:let'?s )?go with|pick|choose|select|let'?s do|i want|use|take|make it) /u,
-    "",
-  );
   const target = selection.replace(/^(?:option|number) /u, "");
   // A wrapper can be part of the label, as in "Use now please" for "Use now".
   for (const name of new Set([request, polite, selection, target])) {

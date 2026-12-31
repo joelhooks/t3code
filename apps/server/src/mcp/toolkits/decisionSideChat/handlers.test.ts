@@ -3080,15 +3080,31 @@ describe("decisionSideChat MCP toolkit", () => {
             ),
           });
         }
-        store.card = { ...card, reversible: { value: false, why: "The contract is binding." } };
-        store.messages[0] = opening("Renew", "opening", store.card);
         const confirm = `Call decision_show with itemId, then reply exactly "This can't be undone, so please confirm it on the card."`;
-        expect((yield* read()).structuredContent).toMatchObject({ answerGuidance: confirm });
-        const permanent = yield* answer();
-        expect(permanent.isError).toBe(true);
-        expect(permanent.content[0]).toMatchObject({
-          text: expect.stringContaining(JSON.stringify(confirm)),
-        });
+        for (const reversible of [
+          { value: false, why: "The contract is binding." },
+          "yes",
+          "no",
+          {},
+          { value: "true" },
+          { value: null },
+          false,
+          true,
+          123,
+          [],
+        ]) {
+          store.card = { ...card, reversible };
+          store.messages[0] = opening("Renew", "opening", store.card);
+          const mark = JSON.stringify(reversible);
+          expect((yield* read()).structuredContent, mark).toMatchObject({
+            answerGuidance: confirm,
+          });
+          const permanent = yield* answer();
+          expect(permanent.isError, mark).toBe(true);
+          expect(permanent.content[0], mark).toMatchObject({
+            text: expect.stringContaining(JSON.stringify(confirm)),
+          });
+        }
         for (const decision of [
           { ...card, guard },
           { ...card, guard, reversible: { value: true } },
@@ -3117,6 +3133,11 @@ describe("decisionSideChat MCP toolkit", () => {
           });
         }
         expect(store.submissions).toEqual([]);
+        store.card = { ...card, reversible: { value: true } };
+        store.messages[0] = opening("Renew", "opening", store.card);
+        expect((yield* read()).structuredContent).not.toHaveProperty("answerGuidance");
+        expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+        expect(store.submissions).toHaveLength(1);
       }).pipe(Effect.provide(chatServer(store)));
     }),
   );
@@ -3171,7 +3192,22 @@ describe("decisionSideChat MCP toolkit", () => {
         ],
       };
       yield* Effect.gen(function* () {
-        for (const words of ["select one", "I want one", "use one", "let's use one"]) {
+        for (const words of [
+          "select one",
+          "I want one",
+          "use one",
+          "let's use one",
+          "take one",
+          "go with one",
+          "let's go with one",
+          "let's do one",
+          "make it one",
+          "yes, take one, please",
+          "do one",
+          "try one",
+          "run one",
+          "give me one",
+        ]) {
           store.card = card;
           store.messages.splice(0, store.messages.length, opening(words, "opening", card));
           expect((yield* read()).structuredContent, words).not.toMatchObject({
@@ -3181,7 +3217,22 @@ describe("decisionSideChat MCP toolkit", () => {
             text: expect.stringContaining("doesn't clearly select"),
           });
         }
-        for (const words of ["1", "select 1", "option 1", "the first one"]) {
+        for (const words of ["pick one", "choose one"]) {
+          const result = yield* pickOnCard(store, card, words, { choice: "delete" });
+          expect(result.content[0], words).toMatchObject({
+            text: expect.stringContaining("doesn't clearly select"),
+          });
+        }
+        for (const words of [
+          "1",
+          "select 1",
+          "take 1",
+          "go with 1",
+          "option 1",
+          "option one",
+          "take option one",
+          "the first one",
+        ]) {
           const result = yield* pickOnCard(store, card, words, { choice: "delete" });
           expect(result.content[0], words).toMatchObject({
             text: expect.stringContaining("Got it: Delete them."),

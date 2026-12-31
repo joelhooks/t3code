@@ -685,6 +685,28 @@ describe("DecisionInbox remote adapter", () => {
       }),
   );
 
+  it("treats an unreadable undo mark as permanent and omits only missing marks", () => {
+    for (const card of [makeCard(), makeCard({ reversible: null })]) {
+      expect(mapRemoteCardRecord(card)).not.toHaveProperty("reversible");
+    }
+    const mark = (reversible: unknown) => mapRemoteCardRecord(makeCard({ reversible }))?.reversible;
+    expect(mark({ value: true, why: " Editable " })).toEqual({ value: true, why: "Editable" });
+    for (const reversible of [
+      { value: false, why: "Final" },
+      "yes",
+      "no",
+      {},
+      { value: "true" },
+      { value: null },
+      false,
+      true,
+      123,
+      [],
+    ]) {
+      expect(mark(reversible), JSON.stringify(reversible)).toEqual({ value: false, why: "" });
+    }
+  });
+
   it("maps remote CardRecords cleanly, skips proposed, handles row:choice collision, and normalizes guards", () => {
     expect(mapRemoteCardRecord(makeCard({ state: "proposed" }))).toBeNull();
     expect(mapRemoteCardRecord(makeCard({ contentChangedAt: null }))).not.toHaveProperty(
