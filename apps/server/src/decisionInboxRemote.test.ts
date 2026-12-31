@@ -691,8 +691,8 @@ describe("DecisionInbox remote adapter", () => {
     }
     const mark = (reversible: unknown) => mapRemoteCardRecord(makeCard({ reversible }))?.reversible;
     expect(mark({ value: true, why: " Editable " })).toEqual({ value: true, why: "Editable" });
+    expect(mark({ value: false, why: " Final " })).toEqual({ value: false, why: "Final" });
     for (const reversible of [
-      { value: false, why: "Final" },
       "yes",
       "no",
       {},

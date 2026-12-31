@@ -493,8 +493,8 @@ function mapRemoteSnoozeReason(raw: unknown): DecisionInboxSnoozeReason | undefi
 
 export function mapRemoteReversible(mark: unknown) {
   if (mark == null) return;
-  return isRawRecord(mark) && mark.value === true
-    ? { value: true, why: readText(mark.why) ?? "" }
+  return isRawRecord(mark) && typeof mark.value === "boolean"
+    ? { value: mark.value, why: readText(mark.why) ?? "" }
     : { value: false, why: "" };
 }
 
