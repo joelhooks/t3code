@@ -153,7 +153,11 @@ nonisolated enum CleanupV3Safety {
     /// "No" and "no, wait" also announce a correction, right before its new words.
     private static let noCues: Set<String> = ["no", "nope", "nah"]
     private static let cueWords: Set<String> = ["wait", "sorry", "actually", "scratch", "that", "i", "mean", "hold", "on", "no", "rather", "make"]
-    private static let titles: Set<String> = ["mr", "mrs", "ms", "dr", "st", "vs", "etc", "prof", "jr", "sr", "inc", "ltd", "approx", "dept"]
+    private static let titles: Set<String> = [
+        "mr", "mrs", "ms", "dr", "st", "vs", "etc", "prof", "jr", "sr", "inc", "ltd", "approx", "dept", "capt", "gen", "sgt", "lt", "col",
+        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mon", "tue", "tues", "wed", "thu", "thur",
+        "thurs", "fri", "sat", "sun",
+    ]
     private static let hesitations: Set<String> = ["um", "umm", "uh", "uhh", "uhm", "er", "erm", "hm", "hmm", "mm", "mhm", "ah"]
     private static let openers: Set<String> = ["so", "okay", "ok", "well", "alright", "yeah"]
     /// A phrase never ends in one of these, so saying it again is a stutter ("open the, open the file").
@@ -164,21 +168,25 @@ nonisolated enum CleanupV3Safety {
 
     /// Whole words another word can begin with, so not a broken-off start: "don't add, address it".
     private static let shortWords = Set("""
-        act add aim app art ask bad ban bar bed bet bid big bit box bug bus buy bye can cap car cat cut dad day dig do doc dog dry eat \
-        end eye far fit fix fly for fun gap gas get go hit hot how hub in ice it job jog key kid kit lab law lay leg let lie log lot \
-        low man map may me men mix mod mom mop net new now off old on one or out own pad pan par pay pen per pet pin pop pot pro pub put \
+        act add aim app art ask bad ban bar bed bet bid big bit box bug bus buy by bye can cap car cat cut dad day dig do doc dog dry eat \
+        end eye far fax fit fix fly for fry fun gap gas get go hit hot how hub in ice it job jog key kid kit lab law lay leg let lie log lot \
+        low man map may me men mix mod mom mop nap net new now off old on one or out own pad pal pan par pat pay pen per pet pin pop pot pro pub put \
         ran raw red rip rob row rub run saw say sea see set sit six sky so sub sum sun tag tap tax tea ten tie tip toe ton too top toy \
-        try two up use van vet war wax way web wet win yes zip
+        try two up use van vet war wax way web wet who why win yes zip
         """.split(separator: " ").map(String.init))
 
+    /// The word in lower case without any mark around it: "Don't\u{2026}" is "don't".
     private static func plain(_ word: String) -> String {
-        CleanupV3ITN.norm(word).replacingOccurrences(of: "\u{2019}", with: "'")
+        let isMark: (Character) -> Bool = { !$0.isLetter && !$0.isNumber }
+        let lower = String(word.lowercased().map { "\u{2019}\u{2018}\u{02BC}\u{2032}\u{00B4}`".contains($0) ? "'" : $0 })
+        return String(lower.drop(while: isMark).reversed().drop(while: isMark).reversed())
     }
 
     private static func saysNo(_ words: [String], at index: Int) -> Bool {
-        let word = plain(words[index])
-        return noWords.contains(word) || word.hasSuffix("n't") || noVerbs.contains(where: word.hasPrefix)
-            || (word == "hold" && index + 1 < words.count && plain(words[index + 1]) == "off")
+        // Words can hang together, as in "don't\u{2026}merge it".
+        let parts = plain(words[index]).split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
+        return parts.contains { noWords.contains($0) || $0.hasSuffix("n't") || noVerbs.contains(where: $0.hasPrefix) }
+            || (parts.last == "hold" && index + 1 < words.count && plain(words[index + 1]) == "off")
     }
 
     private static func endsInMark(_ word: String) -> Bool {
