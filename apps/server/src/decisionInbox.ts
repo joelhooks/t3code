@@ -107,6 +107,7 @@ import {
   isSideChatQuestion,
   matchesSideChatChoice,
   nonUndoableAnswerGuidance,
+  SIDE_CHAT_ANSWER_LIMIT,
   sideChatChoiceLabel,
   namesSideChatEdit,
   matchesSideChatEdit,
@@ -202,6 +203,7 @@ class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("Decisio
     "answer_disabled",
     "ineligible_answer",
     "not_undoable",
+    "permanent",
     "unclear_answer",
   ]),
   choiceLabel: Schema.optional(Schema.String),
@@ -1680,6 +1682,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         }
         if (!matchesSideChatChoice(item, request.values, current.latest.words.trim(), delegated))
           return yield* new DecisionChatError({ reason: "unclear_answer" });
+        if (source.record.reversible?.value === false)
+          return yield* new DecisionChatError({ reason: "permanent" });
         if (source.record.reversible?.value !== true)
           return yield* new DecisionChatError({
             reason: "not_undoable",
@@ -2045,11 +2049,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         contentChangedAt: record.contentChangedAt,
       });
     }
+    const pending = unconfirmed.has(decisionItemKey(decision));
     settleRead(decision, started);
     return {
       decision,
       contentDigest: decision.contentDigest ?? hashDecisionContent(decision),
-      ...(needsGuidance && !used
+      ...(needsGuidance && !used && !pending
         ? { answerGuidance: nonUndoableAnswerGuidance(decision, latest?.words) }
         : {}),
       ...(latest ? { messageId: latest.messageId, words: latest.words } : {}),
@@ -2082,7 +2087,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       return yield* reject(latest ? "stale_answer" : "missing_answer");
     if (Object.hasOwn(input.rows ?? {}, "choice")) return yield* reject("invalid_answer");
     const note = chatNote(latest.words, input.delegated);
-    if (note.length > 4000) return yield* reject("long_answer");
+    if (note.length > SIDE_CHAT_ANSWER_LIMIT) return yield* reject("long_answer");
     const values = {
       ...input.rows,
       ...(input.choice === undefined ? {} : { choice: input.choice }),

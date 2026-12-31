@@ -2993,7 +2993,9 @@ function decisionAnswerFailure(
     return refused("invalid_answer");
   if (!matchesSideChatChoice(decision, values, testCase.prompt, input.delegated))
     return refused("unclear_answer");
-  return refused("not_undoable", sideChatChoiceLabel(decision, values));
+  return decision.reversible?.value === false
+    ? refused("permanent")
+    : refused("not_undoable", sideChatChoiceLabel(decision, values));
 }
 
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (

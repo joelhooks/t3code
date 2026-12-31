@@ -3057,17 +3057,13 @@ describe("decisionSideChat MCP toolkit", () => {
       }),
   );
 
-  it.live("distinguishes guarded picks from missing undoability and ineligible cards", () =>
+  it.live("distinguishes permanent, unmarked, guarded and ineligible cards", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
       const { reversible: _reversible, ...card } = store.card;
       const guard = { class: "money", specifics: "Charge a fee." };
       yield* Effect.gen(function* () {
-        for (const decision of [
-          card,
-          { ...card, reversible: null },
-          { ...card, reversible: { value: false } },
-        ]) {
+        for (const decision of [card, { ...card, reversible: null }]) {
           store.card = decision;
           store.messages.splice(0, store.messages.length, opening("Renew", "opening", decision));
           expect((yield* read()).structuredContent).toMatchObject({
@@ -3079,11 +3075,20 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(result.content[0]).toMatchObject({
             text: expect.stringContaining(
               JSON.stringify(
-                "Got it: Renew. The desk reads this chat and takes it from here. You don't need to tap anything.",
+                "Got it: Renew. The desk reads this chat, so you don't need to tap anything. The card stays open until the desk picks it up.",
               ),
             ),
           });
         }
+        store.card = { ...card, reversible: { value: false, why: "The contract is binding." } };
+        store.messages[0] = opening("Renew", "opening", store.card);
+        const confirm = `Call decision_show with itemId, then reply exactly "This can't be undone, so please confirm it on the card."`;
+        expect((yield* read()).structuredContent).toMatchObject({ answerGuidance: confirm });
+        const permanent = yield* answer();
+        expect(permanent.isError).toBe(true);
+        expect(permanent.content[0]).toMatchObject({
+          text: expect.stringContaining(JSON.stringify(confirm)),
+        });
         for (const decision of [
           { ...card, guard },
           { ...card, guard, reversible: { value: true } },
@@ -3116,7 +3121,108 @@ describe("decisionSideChat MCP toolkit", () => {
     }),
   );
 
-  it.live("asks for a single unconditional pick on cards without undo", () =>
+  it.live("withholds acknowledgement on the read that settles an unconfirmed edit", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening('change the title to "Should we renew?"'));
+      yield* Effect.gen(function* () {
+        yield* read();
+        store.loseReply = "unreachable";
+        expectUnknown(yield* editCard({ title: "Should we renew?" }));
+        store.loseReply = false;
+        store.messages.push(human("Renew"));
+        expect((yield* read()).structuredContent).not.toHaveProperty("answerGuidance");
+        expect((yield* read()).structuredContent).toMatchObject({
+          answerGuidance: expect.stringContaining("Got it:"),
+        });
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("skips pick matching past the side-chat answer limit", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.card = { ...store.card, reversible: null };
+      store.messages.push(opening(), human("Renew".padEnd(4_000, "!")));
+      yield* Effect.gen(function* () {
+        expect((yield* read()).structuredContent).toMatchObject({
+          answerGuidance: expect.stringContaining("Got it:"),
+        });
+        for (const words of ["Renew".padEnd(4_001, "!"), ".".repeat(120_000) + "a"]) {
+          store.messages[1] = human(words);
+          const result = (yield* read()).structuredContent;
+          expect(result).not.toHaveProperty("messageId");
+          expect(result).not.toMatchObject({ answerGuidance: expect.stringContaining("Got it:") });
+        }
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("does not infer a destructive first choice from a request for one option", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = {
+        ...store.card,
+        reversible: null,
+        choices: [
+          { value: "delete", label: "Delete them" },
+          { value: "keep", label: "Keep them" },
+        ],
+      };
+      yield* Effect.gen(function* () {
+        for (const words of ["select one", "I want one", "use one", "let's use one"]) {
+          store.card = card;
+          store.messages.splice(0, store.messages.length, opening(words, "opening", card));
+          expect((yield* read()).structuredContent, words).not.toMatchObject({
+            answerGuidance: expect.stringContaining("Got it:"),
+          });
+          expect((yield* answer({ choice: "delete" })).content[0], words).toMatchObject({
+            text: expect.stringContaining("doesn't clearly select"),
+          });
+        }
+        for (const words of ["1", "select 1", "option 1", "the first one"]) {
+          const result = yield* pickOnCard(store, card, words, { choice: "delete" });
+          expect(result.content[0], words).toMatchObject({
+            text: expect.stringContaining("Got it: Delete them."),
+          });
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("does not read a contradictory Yes and No as a No", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      yield* Effect.gen(function* () {
+        for (const label of ["Approve", "Yes, ship it"]) {
+          store.card = {
+            ...store.card,
+            reversible: null,
+            choices: [
+              { value: "approve", label },
+              { value: "no", label: "No" },
+            ],
+          };
+          store.messages.splice(
+            0,
+            store.messages.length,
+            opening("yes, no", "opening", store.card),
+          );
+          expect((yield* read()).structuredContent).toMatchObject({
+            answerGuidance: expect.stringContaining("Which option do you mean?"),
+          });
+          const result = yield* answer({ choice: "no" });
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).not.toMatchObject({ text: expect.stringContaining("Got it:") });
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("requires a single unconditional pick on cards without undo", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
       const card = {
@@ -3165,7 +3271,7 @@ describe("decisionSideChat MCP toolkit", () => {
           const result = (yield* read()).structuredContent;
           expect(result, words).toMatchObject({
             words,
-            answerGuidance: expect.stringContaining("Which option do you mean?"),
+            answerGuidance: expect.stringContaining("using tools as needed"),
           });
           expect(result, words).not.toMatchObject({
             answerGuidance: expect.stringContaining("Got it"),
@@ -3290,7 +3396,7 @@ describe("decisionSideChat MCP toolkit", () => {
       const store = yield* storeFixture;
       const card = {
         ...store.card,
-        reversible: { value: false },
+        reversible: null,
         choices: [
           { value: "use", label: "Yes" },
           { value: "keep", label: "No" },
@@ -3324,7 +3430,7 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(result.content[0]).toMatchObject({
             text: expect.stringContaining(
               JSON.stringify(
-                "Got it: Yes. The desk reads this chat and takes it from here. You don't need to tap anything.",
+                "Got it: Yes. The desk reads this chat, so you don't need to tap anything. The card stays open until the desk picks it up.",
               ),
             ),
           });

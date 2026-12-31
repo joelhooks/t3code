@@ -423,7 +423,13 @@ it("requires a whole label, id or position inside a pick without undo", () => {
   }
   expect(picks("Use now please")).toEqual([options[2]]);
   expect(picks("yes, Use now")).toEqual([options[2]]);
-  for (const words of ["hold", "wait 60 days", "I think 2", "go with later, the answer is yes"]) {
+  for (const words of [
+    "later",
+    "hold",
+    "wait 60 days",
+    "I think 2",
+    "go with later, the answer is yes",
+  ]) {
     expect(picks(words), words).toEqual([]);
   }
 });

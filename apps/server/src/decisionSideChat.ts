@@ -17,13 +17,15 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import type { PersonEdit, RemoteCardRecord } from "./decisionInboxRemote.ts";
-import { chatAnswerRefusals } from "./decisionInboxSource.ts";
+import { chatAnswerRefusals, permanentAnswerGuidance } from "./decisionInboxSource.ts";
 import { isPersonSession, senderOf } from "./orchestration-v2/messageSender.ts";
 
 export interface SideChatScope {
   readonly threadId: ThreadId;
   readonly environmentId: string;
 }
+
+export const SIDE_CHAT_ANSWER_LIMIT = 4_000;
 
 export interface SideChatAnswer extends SideChatScope {
   readonly messageId: string;
@@ -500,6 +502,7 @@ const affirmativeAnswer =
 // Get and Answer must resolve the same complete message without inferring a pick
 // from a word in a discussion, an outcome or a condition.
 function nonUndoablePick(item: DecisionInboxItem, text: string) {
+  if (text.length > SIDE_CHAT_ANSWER_LIMIT) return;
   const choice = item.choices.length === 1 ? item.choices[0] : undefined;
   const named = (name: string) => {
     if (!choice) return;
@@ -510,6 +513,8 @@ function nonUndoablePick(item: DecisionInboxItem, text: string) {
     return matches.length === 1 && (!position || matches[0] === position) ? matches[0] : null;
   };
   const phrase = optionText(text);
+  if (phrase === "later" || (/\byes\b/u.test(phrase) && /\bno\b/u.test(phrase))) return;
+  if (/\b(?:select|want|use) one(?:,? please)?$/u.test(phrase)) return;
   const direct = named(phrase);
   if (direct !== undefined) return direct;
   if (delegatedPick(text, item)) return "delegated";
@@ -549,10 +554,22 @@ function nonUndoablePick(item: DecisionInboxItem, text: string) {
 }
 
 export function nonUndoableAnswerGuidance(item: DecisionInboxItem, words?: string) {
-  const text = words?.trim();
-  return text && nonUndoablePick(item, text)
-    ? `For this answer, skip all further tools. Reply only with the chosen label in "${chatAnswerRefusals.not_undoable("<option>")}"`
-    : 'No verified pick. For attempted answers or discussion of the options, including requests for details, call no more tools. Reply exactly "Which option do you mean?"';
+  if (words && nonUndoablePick(item, words)) {
+    if (item.reversible?.value === false) return permanentAnswerGuidance;
+    return `Skip further tools. Reply only with the chosen label in "${chatAnswerRefusals.not_undoable("<option>")}"`;
+  }
+  const conversation =
+    "Respond to the substance only, using tools as needed. Omit all card status and decision or recording disclaimers, even negative ones. Do not ask them to choose. For a deferral, reply with one short sentence about the timing alone.";
+  if (words && isSideChatQuestion(words))
+    return (
+      "Answer the question directly. If they ask about skipping a change, explain the alternative and its tradeoffs. Do not offer to close the card. " +
+      conversation
+    );
+  return (
+    'Do not submit an answer. Only for an attempted pick that is unclear, conditional, contradictory or unverified, reply exactly "Which option do you mean?" A tentative choice naming a specific option counts as an attempted pick. ' +
+    "Otherwise this is ordinary conversation. Ruling something out, describing a constraint, waiting or wanting to think are not attempts to pick. " +
+    conversation
+  );
 }
 
 export function matchesSideChatChoice(
@@ -723,6 +740,7 @@ export function readSideChatMessages(
       !fromPerson(message) ||
       message.attachments.length ||
       !trimmed ||
+      (words.length > SIDE_CHAT_ANSWER_LIMIT && decision && isNonUndoableDecision(decision)) ||
       (bareAgreement(trimmed, decision) &&
         !delegatedPick(trimmed) &&
         !(decision && isNonUndoableDecision(decision) && nonUndoablePick(decision, trimmed))) ||

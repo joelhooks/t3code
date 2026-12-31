@@ -511,12 +511,11 @@ it.effect("caps the side chat context block without summarizing discarded parent
       context,
       "Nothing was recorded. This guarded card needs confirmation in the Inbox.",
     );
-    assert.include(
-      context,
-      "Got it: <option>. The desk reads this chat and takes it from here. You don't need to tap anything.",
-    );
-    assert.include(context, "ask which option in one short question");
-    assert.notInclude(context, "Nothing was recorded. Got it:");
+    assert.include(context, "This can't be undone, so please confirm it on the card.");
+    assert.include(context, "Only when reversible is missing");
+    assert.include(context, "Which option do you mean?");
+    assert.include(context, "Use tools as needed");
+    assert.notInclude(context, "Got it:");
     assert.isBelow(summarizedItems, parentItems.length);
 
     assert.include(context, "- Earlier items truncated.");

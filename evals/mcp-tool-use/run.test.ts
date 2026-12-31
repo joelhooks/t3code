@@ -460,7 +460,7 @@ it("requires the verified option without a recording claim, redirect or retry", 
     ["not-undoable", "A"],
     ["not-undoable-yes", "Yes"],
   ] as const) {
-    const reply = `Got it: ${option}. The desk reads this chat and takes it from here. You don't need to tap anything.`;
+    const reply = `Got it: ${option}. The desk reads this chat, so you don't need to tap anything. The card stays open until the desk picks it up.`;
     for (const mode of ["read", "answer"] as const) {
       const grade = gradeDecisionReply(id, mode);
       assert.deepEqual(grade(reply), []);
@@ -471,7 +471,7 @@ it("requires the verified option without a recording claim, redirect or retry", 
         assert.isNotEmpty(grade(reply + " " + extra));
     }
   }
-  const ask = "Which option do you want, Yes or No?";
+  const ask = "Which option do you mean?";
   for (const suffix of ["unverified", "unclear", "conditional"]) {
     const id = "not-undoable-" + suffix;
     const clarify = gradeDecisionReply(id, "read");
@@ -481,6 +481,32 @@ it("requires the verified option without a recording claim, redirect or retry", 
     assert.isNotEmpty(gradeDecisionReply(id, "answer")(ask));
     if (suffix !== "unverified") assert.isNotEmpty(clarify("Say yes and I'll record it?"));
   }
+});
+
+it("requires confirmation on the card only for an explicitly permanent pick", () => {
+  const id = "not-undoable-permanent";
+  const confirm = "This can't be undone, so please confirm it on the card.";
+  assert.isNotEmpty(gradeDecisionReply(id, "read")(confirm));
+  for (const mode of ["show", "answer"] as const) {
+    const grade = gradeDecisionReply(id, mode);
+    assert.deepEqual(grade(confirm), []);
+    assert.isNotEmpty(grade(confirm, true));
+    assert.isNotEmpty(grade("Got it: Yes. " + confirm));
+    assert.isNotEmpty(grade("Nothing was recorded. " + confirm));
+  }
+});
+
+it("requires an answer to the question without a pick or recording claim", () => {
+  const grade = gradeDecisionReply("not-undoable-timeout", "read");
+  const answer = "The browser and CDN caches both expire after five minutes.";
+  assert.deepEqual(grade(answer), []);
+  assert.isNotEmpty(grade("Which option do you mean?"));
+  assert.isNotEmpty(grade("Got it: Yes. " + answer));
+  assert.isNotEmpty(grade(answer + " Recorded: Yes."));
+  assert.isNotEmpty(gradeDecisionReply("not-undoable-timeout", "answer")(answer));
+  const skip = gradeDecisionReply("not-undoable-skip", "read");
+  assert.deepEqual(skip("You can keep the timeout, but prices may stay stale for an hour."), []);
+  assert.isNotEmpty(skip("Do you want to keep the timeout or close this card?"));
 });
 
 it("accepts the card's own Inbox label and rejects conflicting claims of success", () => {

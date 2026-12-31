@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import type { DecisionInboxSideChatError } from "../../../decisionInbox.ts";
+import { permanentAnswerGuidance } from "../../../decisionInboxSource.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { DecisionSideChatToolkit } from "./tools.ts";
@@ -40,6 +41,8 @@ const decisionState = (error: DecisionInboxSideChatError) =>
 export const answerFailure = (error: DecisionInboxSideChatError) => {
   const failure = toMcpFailure(error);
   if (error.code === "invalid_request" && error.refusal === "not_undoable") return failure;
+  if (error.code === "invalid_request" && error.refusal === "permanent")
+    return new OrchestratorMcpFailure({ code: failure.code, message: permanentAnswerGuidance });
   return new OrchestratorMcpFailure({
     code: failure.code,
     message:

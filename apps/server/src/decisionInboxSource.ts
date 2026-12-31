@@ -128,9 +128,10 @@ export const chatAnswerRefusals = {
   guarded: "This guarded card needs confirmation in the Inbox.",
   answer_disabled: "Side-chat answers are off or unavailable.",
   ineligible_answer: "Only reversible decisions with choices can be answered here.",
+  permanent: "This can't be undone, so please confirm it on the card.",
   not_undoable: (option: string | undefined) =>
     option
-      ? `Got it: ${option}. The desk reads this chat and takes it from here. You don't need to tap anything.`
+      ? `Got it: ${option}. The desk reads this chat, so you don't need to tap anything. The card stays open until the desk picks it up.`
       : "Which option do you mean?",
   unclear_answer: "The message doesn't clearly select that option or ask me to pick.",
   missing_answer: "I couldn't verify a new answer from you in this chat.",
@@ -140,6 +141,8 @@ export const chatAnswerRefusals = {
   long_answer: "The message is too long to record as an answer.",
   answer_denied: "The decision service refused permission to answer this card.",
 } as const;
+
+export const permanentAnswerGuidance = `Call decision_show with itemId, then reply exactly "${chatAnswerRefusals.permanent}"`;
 
 const chatEditRefusals = {
   edit_disabled: "Editing cards from chat is off or unavailable.",
