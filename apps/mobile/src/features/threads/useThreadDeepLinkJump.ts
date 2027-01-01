@@ -18,7 +18,6 @@ import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadFeedRow } from "./pending-thread-feed";
-import type { ThreadFeedHistoryControls } from "./ThreadFeed";
 
 export function useThreadDeepLinkJump(
   { environmentId, threadId }: ScopedThreadRef,
@@ -105,7 +104,16 @@ export function useThreadJumpTarget({
   loaded: boolean;
   catchingUp: boolean;
   ready: boolean;
-  history: ThreadFeedHistoryControls | undefined;
+  history:
+    | {
+        readonly hasMoreHistory: boolean;
+        readonly loading: boolean;
+        readonly error: string | null;
+        readonly onLoadThrough: (entryId: string) => void;
+        readonly gaps: ReadonlyArray<unknown>;
+        readonly hasDeferredTurnWork: boolean;
+      }
+    | undefined;
 }) {
   const { jump, paletteMessageId } = link;
   const loadEarlier = useEffectEvent(() => {
