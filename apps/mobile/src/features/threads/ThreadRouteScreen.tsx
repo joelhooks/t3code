@@ -116,10 +116,6 @@ import { DecisionSideChatBanner } from "../decision-inbox/DecisionSideChatBanner
 import { DecisionSideChatEmptyState } from "../decision-inbox/DecisionSideChatEmptyState";
 import { requestDecisionInboxDeepLink } from "../decision-inbox/decisionInboxStore";
 import { useDecisionSideChatForThread } from "../decision-inbox/decisionSideChatStore";
-import {
-  requestThreadMessageJump,
-  requestThreadPreviewJump,
-} from "@t3tools/client-runtime/thread-message-jump";
 import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
 import { useConfiguredHomeThread } from "./homeThread";
 import { STALL_FALLBACK_PROMPT } from "@t3tools/client-runtime/state/thread-execution";
@@ -540,8 +536,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
   const requestedView = firstRouteParam(params.view);
-  const requestedMessageId = firstRouteParam(params.message);
-  const requestedPreviewId = firstRouteParam(params.preview);
   const route = useRoute();
   const routeName = route.name;
   const selectTab = useSelectWorkspaceTab();
@@ -554,14 +548,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     requestedView === "inbox"
       ? `inbox:${route.key}:${environmentIdRaw ?? ""}:${threadIdRaw ?? ""}`
       : null;
-  const messageDeepLinkKey =
-    routeThreadKey !== null && requestedMessageId !== null
-      ? `message:${route.key}:${routeThreadKey}:${requestedMessageId}`
-      : null;
-  const previewDeepLinkKey =
-    routeThreadKey !== null && requestedPreviewId !== null
-      ? `preview:${route.key}:${routeThreadKey}:${requestedPreviewId}`
-      : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- routes the ?view=inbox deep link from a Live Activity or notification straight to the Inbox workspace tab
   useEffect(() => {
     if (inboxDeepLinkKey === null || !claimThreadDeepLinkKey(inboxDeepLinkKey)) return;
@@ -571,30 +557,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     }
     selectTab("inbox");
   }, [environmentId, inboxDeepLinkKey, selectTab]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- jumps to the ?message= deep-link target once per route activation
-  useEffect(() => {
-    if (
-      messageDeepLinkKey === null ||
-      routeThreadKey === null ||
-      requestedMessageId === null ||
-      !claimThreadDeepLinkKey(messageDeepLinkKey)
-    ) {
-      return;
-    }
-    requestThreadMessageJump(routeThreadKey, MessageId.make(requestedMessageId));
-  }, [messageDeepLinkKey, requestedMessageId, routeThreadKey]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests scrolling to and opening the ?preview= html_render card once per route activation
-  useEffect(() => {
-    if (
-      previewDeepLinkKey === null ||
-      routeThreadKey === null ||
-      requestedPreviewId === null ||
-      !claimThreadDeepLinkKey(previewDeepLinkKey)
-    ) {
-      return;
-    }
-    requestThreadPreviewJump(routeThreadKey, requestedPreviewId, previewDeepLinkKey);
-  }, [previewDeepLinkKey, requestedPreviewId, routeThreadKey]);
   const { presentation: routeEnvironmentPresentation } = useEnvironmentPresentation(environmentId);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);

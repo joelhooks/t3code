@@ -54,6 +54,7 @@ import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workfl
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import {
   childThreadInputsTitle,
+  createThreadJumpHistoryAtom,
   type CodexFeedbackSubmission,
   resolveLatestForkTarget,
 } from "@t3tools/client-runtime/state/threads";
@@ -114,11 +115,9 @@ import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentProps,
   useId,
 } from "react";
@@ -198,11 +197,6 @@ import { previewEnvironment, useThreadServerBrowserTabCount } from "../../state/
 import { useHtmlRenderTheme } from "./HtmlRenderWebView";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import {
-  finishThreadMessageJump,
-  pendingThreadMessageJump,
-  subscribeThreadMessageJump,
-} from "@t3tools/client-runtime/thread-message-jump";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
@@ -293,7 +287,8 @@ import { AwakesPill } from "../awakes/AwakesPill";
 import { MOBILE_MOTION } from "../../lib/designTokens";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
-import { useThreadPreviewJump } from "./useThreadPreviewJump";
+import { useThreadDeepLinkJump, useThreadJumpTarget } from "./useThreadDeepLinkJump";
+import { Toast } from "../../components/ui/Toast";
 import { useEnvironmentQuery } from "../../state/query";
 import { feedScrollTrace } from "../diagnostics/feedScrollTrace";
 
@@ -490,6 +485,11 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`mobile-thread-visit-shell:${key}`));
 });
 
+const jumpHistoryAtom = createThreadJumpHistoryAtom(
+  environmentThreadDetails.stateAtom,
+  threadEnvironment.loadEarlierHistory,
+);
+
 const threadVisitTracker = createThreadVisitTracker({
   threadOpens,
   threadShellAtom: (ref) => wakeAwareVisitShell(threadKey(ref)),
@@ -503,6 +503,9 @@ const COMPOSER_HEIGHT_SETTLE_MS = 220;
 const ANDROID_LONG_PRESS_MS = 400;
 const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
   Atom.withLabel("mobile-thread-run-stop:empty"),
+);
+const NOT_CATCHING_UP_ATOM = Atom.make(false).pipe(
+  Atom.withLabel("mobile-thread-catching-up:empty"),
 );
 const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
   Atom.withLabel("mobile-thread-timeline-sequence:empty"),
@@ -1177,11 +1180,11 @@ function ThreadDetailBody(
     browserTabCount > 0;
   const selectedThreadFeed = props.selectedThreadFeed;
   const rowsRef = selectedThreadFeed === undefined ? props.selectedThreadDetailRef : null;
-  // A palette message result opens the thread at that message: earlier
-  // history loads until the message is in the feed, which then scrolls to it.
-  const jumpMessageId = useSyncExternalStore(subscribeThreadMessageJump, () =>
-    pendingThreadMessageJump(selectedThreadKey),
+  const deepLink = useThreadDeepLinkJump(
+    { environmentId: props.environmentId, threadId: props.selectedThread.id },
+    jumpHistoryAtom,
   );
+  const { jump, paletteMessageId: jumpMessageId } = deepLink;
   const selectJumpMessageInRows = useMemo(
     () => (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
       rows.some(({ item }) => {
@@ -1207,44 +1210,17 @@ function ThreadDetailBody(
     (selectedThreadFeed !== undefined
       ? selectedThreadFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpMessageId))
       : props.pendingCreationMessage?.messageId === jumpMessageId || jumpMessageInRows);
-  const historyForJump = props.historyControls;
-  // History down to the message in one request; another page if it is not
-  // there yet.
-  const loadEarlierForJump = useEffectEvent(() => {
-    if (jumpMessageId !== null) historyForJump?.onLoadThrough(jumpMessageId);
-  });
-  // A message the feed lacks is above its top, in a gap an earlier jump left, or inside a deferred turn.
-  const jumpHistoryUnloaded =
-    historyForJump !== undefined &&
-    (historyForJump.hasMoreHistory ||
-      historyForJump.gaps.length > 0 ||
-      historyForJump.hasDeferredTurnWork);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history from the server until the jump target message loads, or ends the jump
-  useEffect(() => {
-    if (jumpMessageId === null || jumpMessageLoaded || contentPresentationKind !== "ready") return;
-    if (historyForJump?.loading) return;
-    if (!jumpHistoryUnloaded || historyForJump?.error !== null) {
-      finishThreadMessageJump(selectedThreadKey);
-      return;
-    }
-    loadEarlierForJump();
-  }, [
-    contentPresentationKind,
-    historyForJump?.error,
-    historyForJump?.loading,
-    jumpHistoryUnloaded,
-    jumpMessageId,
-    jumpMessageLoaded,
-    selectedThreadKey,
-  ]);
-  const previewJump = useThreadPreviewJump({
-    selectedThreadKey,
-    environmentId: props.environmentId,
-    threadId: props.selectedThread.id,
-    selectedThreadDetailRef: props.selectedThreadDetailRef,
-    selectedThreadFeed,
-    contentPresentationKind,
-    historyControls: historyForJump,
+  const catchingUp = useAtomValue(
+    jumpMessageId === null || jumpMessageLoaded || props.selectedThreadDetailRef === null
+      ? NOT_CATCHING_UP_ATOM
+      : environmentThreadDetails.catchingUpAtom(props.selectedThreadDetailRef),
+  );
+  const jumpToMessageId = useThreadJumpTarget({
+    link: deepLink,
+    loaded: jumpMessageLoaded,
+    catchingUp,
+    ready: contentPresentationKind === "ready",
+    history: props.historyControls,
   });
   const canRunThreadCommand =
     !props.draftMode &&
@@ -1582,17 +1558,15 @@ function ThreadDetailBody(
       ),
     [userInputCoverageApplies],
   );
-  // A jump this thread never reached lets go when it closes.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the thread scope, clears its timers and ends a pending message jump when the thread changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the thread scope and clears its timers when the thread changes
   useEffect(() => {
     if (threadScope.current.signal.aborted) threadScope.current = new AbortController();
     const scope = threadScope.current;
     return () => {
       scope.abort();
       if (composerHeightSettle.current !== null) clearTimeout(composerHeightSettle.current);
-      finishThreadMessageJump(selectedThreadKey);
     };
-  }, [selectedThreadKey]);
+  }, []);
   const handleToggleUserInputCollapsed = () => {
     if (activeUserInputRequestId === null) {
       return;
@@ -2036,13 +2010,11 @@ function ThreadDetailBody(
     freeze,
     anchorMessageId,
     openAtLastUserMessage,
-    jumpToMessageId: jumpMessageLoaded ? jumpMessageId : previewJump.jumpToMessageId,
-    onJumpedToMessage: () => {
-      if (jumpMessageLoaded) {
-        finishThreadMessageJump(selectedThreadKey);
-        return;
-      }
-      previewJump.onJumpedToPreview();
+    jumpToMessageId,
+    jumpRequestKey: jump?.key,
+    onJumpedToMessage: (result) => {
+      const preview = deepLink.onJumped(result);
+      if (preview) navigation.navigate("ThreadAttachment", preview);
     },
     contentInsetEndAdjustment: combinedContentInsetEndAdjustment,
     keyboardOffset: composerKeyboardOffset,
@@ -2163,6 +2135,24 @@ function ThreadDetailBody(
             </Defs>
             <Rect width="100%" height="100%" fill={`url(#${headerScrimId})`} />
           </Svg>
+        </View>
+      ) : null}
+
+      {deepLink.notice ? (
+        <View
+          pointerEvents="none"
+          className="absolute z-[100]"
+          style={{
+            top: navigationHeaderHeight + 8,
+            left: contentSideInsets.left + 12,
+            right: contentSideInsets.right + 12,
+          }}
+        >
+          <Toast
+            key={deepLink.notice.key}
+            tone="warning"
+            message={messages(deepLink.notice.message)}
+          />
         </View>
       ) : null}
 

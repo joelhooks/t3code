@@ -425,6 +425,7 @@ import {
   readThreadShell,
 } from "../../state/entities";
 import { useThreadChipIcons } from "./useThreadChipIcons";
+import { useThreadJumpLanding } from "./useThreadDeepLinkJump";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useEnvironmentQuery } from "../../state/query";
@@ -597,7 +598,8 @@ export interface ThreadFeedProps {
   readonly anchorMessageId: MessageId | null;
   /** A message to scroll to once it is in the feed; see `onJumpedToMessage`. */
   readonly jumpToMessageId?: MessageId | null;
-  readonly onJumpedToMessage?: () => void;
+  readonly jumpRequestKey?: string | undefined;
+  readonly onJumpedToMessage?: (result: "landed" | "missing") => void;
   /** Open at the last user message instead of the end. */
   readonly openAtLastUserMessage?: boolean;
   readonly contentInsetEndAdjustment: SharedValue<number>;
@@ -4313,7 +4315,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   >(null);
   const reflowFrameRef = useRef<number | null>(null);
   const reduceMotion = useReduceMotionEnabled();
-  const [highlightedJumpMessageId, setHighlightedJumpMessageId] = useState<MessageId | null>(null);
+  const [highlightedJump, setHighlightedJump] = useState<{
+    messageId: MessageId;
+    key: string;
+  } | null>(null);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending jump highlight timer on thread switch or unmount
   useEffect(
@@ -5457,7 +5462,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupFoldRowId,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
-    highlightedJumpMessageId,
+    highlightedJump,
   };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
@@ -5479,10 +5484,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const bottom = contentInsetEndAdjustment.get();
     if (list && bottom > 0) list.reportContentInset({ bottom });
   };
-  const jumpIndex = jumpReady
-    ? presentedFeed.findIndex((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
-    : null;
-  const landJump = useEffectEvent((index: number) => {
+  const landJump = (index: number) => {
     const list = listRef.current;
     if (!list) return;
     if (index !== -1) traceScroll(jumpsToOpenAnchor ? "open-anchor" : "jump");
@@ -5512,27 +5514,33 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           if (jumpHighlightTimerRef.current !== null) {
             clearTimeout(jumpHighlightTimerRef.current);
           }
-          setHighlightedJumpMessageId(jumpToMessageId);
+          setHighlightedJump({
+            messageId: jumpToMessageId,
+            key: props.jumpRequestKey ?? jumpToMessageId,
+          });
           jumpHighlightTimerRef.current = setTimeout(() => {
             jumpHighlightTimerRef.current = null;
-            setHighlightedJumpMessageId((current) =>
-              current === jumpToMessageId ? null : current,
-            );
+            setHighlightedJump(null);
           }, JUMP_HIGHLIGHT_DURATION_MS);
         }
-        props.onJumpedToMessage?.();
+        props.onJumpedToMessage?.("landed");
       }
     });
     return () => {
       cancelled = true;
     };
-  });
+  };
   // A jump can unfold a run; keep end maintenance off until its position settles.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native list to the jump target after the commit that rendered its row
-  useEffect(() => {
-    if (jumpIndex !== null) return landJump(jumpIndex);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Jumping to a different message whose row index is unchanged must still land the jump.
-  }, [jumpToMessageId, jumpIndex]);
+  useThreadJumpLanding({
+    key: props.jumpRequestKey,
+    messageId: jumpReady || (feedEmpty && !jumpsToOpenAnchor) ? jumpToMessageId : null,
+    presented: presentedFeed,
+    waiting:
+      !jumpsToOpenAnchor &&
+      (props.syncing === true || historyLoading || props.contentPresentation.kind === "loading"),
+    onMissing: jumpsToOpenAnchor ? undefined : () => props.onJumpedToMessage?.("missing"),
+    land: landJump,
+  });
 
   const viewportRef = useRef<ViewInstance>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this feed so read aloud can scroll the word it reads into view
@@ -6354,10 +6362,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ) : null}
         </PlayableMediaVisibility>
       </MessageImageGalleryScope>
-      {highlightedJumpMessageId !== null &&
-      threadFeedEntryMatchesSource(info.item, highlightedJumpMessageId) ? (
+      {highlightedJump !== null &&
+      threadFeedEntryMatchesSource(info.item, highlightedJump.messageId) ? (
         <MessageJumpHighlight
-          key={`jump-highlight:${info.item.id}:${highlightedJumpMessageId}`}
+          key={`jump-highlight:${info.item.id}:${highlightedJump.key}`}
           reduceMotion={reduceMotion}
         />
       ) : null}

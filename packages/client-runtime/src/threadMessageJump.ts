@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/global-date -- Clients call this from React handlers and store snapshots, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Clients call this from React handlers and store snapshots, outside an Effect runtime.
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadJumpTarget } from "./state/threadJumpHistory.ts";
 
 import {
   messageFoldRunId,
@@ -9,21 +10,18 @@ import {
   type ThreadFeedLatestRun,
 } from "./work-log/threadFeed.ts";
 
-// A palette message result or ?message= deep link opens its thread at that message.
+// A palette message result or deep link opens its thread at that message.
 // The thread screen reads the request while it shows that thread, and finishes it once
-// the feed is there or the message cannot be found. A request whose thread never showed
-// lapses, so a later plain open does not jump, as on web.
+// the feed is there or the message cannot be found. Stale requests lapse even on a mounted screen.
 const PENDING_JUMP_MS = 30_000;
+let activation = 0;
+let shownKey: string | undefined;
 let pending: {
   readonly threadKey: string;
-  readonly messageId: MessageId;
+  readonly key: string;
   readonly at: number;
-} | null = null;
-let pendingPreview: {
-  readonly threadKey: string;
-  readonly attachmentId: string;
-  readonly requestKey: string;
-  readonly at: number;
+  readonly target: ThreadJumpTarget;
+  readonly deepLink: boolean;
 } | null = null;
 const listeners = new Set<() => void>();
 let scrollToEndCounter = 0;
@@ -33,50 +31,68 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-export function requestThreadMessageJump(threadKey: string, messageId: MessageId): void {
-  pending = { threadKey, messageId, at: Date.now() };
+export function requestThreadDeepLinkJump(threadKey: string, target: ThreadJumpTarget): void {
+  pending = { threadKey, key: String(++activation), target, deepLink: true, at: Date.now() };
   notify();
 }
 
-/** The message this thread should open at, if a palette pick or deep link asked for one. */
-export function pendingThreadMessageJump(threadKey: string): MessageId | null {
-  return pending?.threadKey === threadKey && Date.now() - pending.at < PENDING_JUMP_MS
-    ? pending.messageId
+export function requestThreadMessageJump(threadKey: string, messageId: MessageId): void {
+  pending = {
+    threadKey,
+    key: String(++activation),
+    target: { kind: "message", messageId },
+    deepLink: false,
+    at: Date.now(),
+  };
+  notify();
+}
+
+export function pendingThreadJump(threadKey: string) {
+  return pending?.threadKey === threadKey &&
+    (shownKey === pending.key || Date.now() - pending.at < PENDING_JUMP_MS)
+    ? pending
     : null;
 }
 
-export function finishThreadMessageJump(threadKey: string): void {
-  if (pending?.threadKey !== threadKey) return;
+export function watchThreadJump(
+  threadKey: string,
+  key: string,
+  options: { waitingForHistory: boolean; onLinkExpired: () => void },
+) {
+  if (pending?.threadKey !== threadKey || pending.key !== key) return;
+  shownKey = key;
+  // History owns its no-progress deadline. Give the feed its own window to mount and scroll.
+  const { deepLink, at } = pending;
+  const timer =
+    deepLink && options.waitingForHistory
+      ? undefined
+      : setTimeout(
+          () => {
+            if (finishThreadMessageJump(threadKey, key) && deepLink) options.onLinkExpired();
+          },
+          deepLink ? PENDING_JUMP_MS : Math.max(0, at + PENDING_JUMP_MS - Date.now()),
+        );
+  return () => {
+    clearTimeout(timer);
+    if (shownKey !== key) return;
+    shownKey = undefined;
+    // A remount in the same commit takes the pending jump over.
+    queueMicrotask(() => {
+      if (shownKey !== key) finishThreadMessageJump(threadKey, key);
+    });
+  };
+}
+
+export function pendingThreadMessageJump(threadKey: string): MessageId | null {
+  const target = pendingThreadJump(threadKey)?.target;
+  return target?.kind === "message" ? target.messageId : null;
+}
+
+export function finishThreadMessageJump(threadKey: string, key?: string): boolean {
+  if (pending?.threadKey !== threadKey || (key !== undefined && pending.key !== key)) return false;
   pending = null;
   notify();
-}
-
-export interface PendingThreadPreviewJump {
-  readonly attachmentId: string;
-  readonly requestKey: string;
-}
-
-export function requestThreadPreviewJump(
-  threadKey: string,
-  attachmentId: string,
-  requestKey: string,
-): void {
-  pendingPreview = { threadKey, attachmentId, requestKey, at: Date.now() };
-  notify();
-}
-
-/** The html_render attachment this thread should scroll to and open fullscreen once loaded. */
-export function pendingThreadPreviewJump(threadKey: string): PendingThreadPreviewJump | null {
-  return pendingPreview?.threadKey === threadKey && Date.now() - pendingPreview.at < PENDING_JUMP_MS
-    ? pendingPreview
-    : null;
-}
-
-export function finishThreadPreviewJump(threadKey: string, requestKey?: string): void {
-  if (pendingPreview?.threadKey !== threadKey) return;
-  if (requestKey !== undefined && pendingPreview.requestKey !== requestKey) return;
-  pendingPreview = null;
-  notify();
+  return true;
 }
 
 export function requestThreadScrollToEnd(threadKey: string): void {

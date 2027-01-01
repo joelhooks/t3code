@@ -20,11 +20,12 @@ import type {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
+import { v2MessageRow, v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
@@ -36,8 +37,15 @@ import {
   sameThreadStructure,
 } from "./threadDetail.ts";
 import { deriveThreadStructureRuntime } from "./threadExecution.ts";
+import type { LoadEarlierThreadHistoryInput } from "./threadCommands.ts";
+import type { ThreadHistoryLoadEarlierResult } from "./threadHistoryController.ts";
 import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
-import { EMPTY_ENVIRONMENT_THREAD_STATE, ThreadSyncError } from "./threadState.ts";
+import { createThreadJumpHistoryAtom, type ThreadJumpHistory } from "./threadJumpHistory.ts";
+import {
+  type EnvironmentThreadState,
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  ThreadSyncError,
+} from "./threadState.ts";
 
 const later = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
 
@@ -185,6 +193,189 @@ describe("lastVisitedAtAtom", () => {
     unmountQuiet();
     unmountVisit();
     registry.dispose();
+  });
+});
+
+describe.each(["message", "preview"] as const)("?%s history on web and mobile", (kind) => {
+  const target =
+    kind === "message"
+      ? { kind, messageId: MessageId.make("message-assistant") }
+      : { kind, attachmentId: "report" };
+  const ref = { environmentId: EnvironmentId.make("env"), threadId: v2ThreadId };
+  const found = withItem(
+    kind === "message"
+      ? assistant
+      : {
+          ...assistant,
+          type: "dynamic_tool",
+          status: "completed",
+          toolName: "html_render",
+          input: {},
+          output: { htmlRender: { attachmentId: "report", title: "Chart", height: 240 } },
+        },
+  );
+  const live: EnvironmentThreadState = {
+    ...EMPTY_ENVIRONMENT_THREAD_STATE,
+    status: "live",
+    data: Option.some(v2Projection),
+  };
+  const missing = { _tag: "failed", message: "This is no longer in the chat." };
+  const loadFailed = {
+    _tag: "failed",
+    message: "Couldn't load this part of the chat. Tap the link again.",
+  };
+  const tooFar = {
+    _tag: "failed",
+    message: "This is too far back to jump to. Scroll up to find it.",
+  };
+
+  const partial = {
+    ...live,
+    history: { ...live.history, hasMoreHistory: true, historyCursor: "older" },
+  };
+  const loaded = { ...live, data: Option.some(found) };
+  function search(
+    initial: EnvironmentThreadState,
+    load?: (
+      input: LoadEarlierThreadHistoryInput,
+      update: (next: EnvironmentThreadState) => void,
+    ) => ThreadHistoryLoadEarlierResult,
+  ) {
+    const registry = AtomRegistry.make();
+    const state = Atom.make(initial).pipe(Atom.keepAlive);
+    const update = (next: EnvironmentThreadState) => registry.set(state, next);
+    const loads: LoadEarlierThreadHistoryInput[] = [];
+    const history = createThreadJumpHistoryAtom(() => state, {
+      label: "load page",
+      run: (_, { input }) =>
+        Effect.sync(() => {
+          loads.push(input);
+          return load?.(input, update) ?? ({ _tag: "loaded" } as const);
+        }),
+    });
+    const outcomes: ThreadJumpHistory[] = [];
+    const start = (key: string) => {
+      const settled = Promise.withResolvers<ThreadJumpHistory>();
+      const stop = registry.subscribe(
+        history({ ...ref, ...target, key }),
+        (value) => {
+          if (value._tag === "loading") return;
+          outcomes.push(value);
+          settled.resolve(value);
+        },
+        { immediate: true },
+      );
+      return { stop, settled: settled.promise };
+    };
+    return {
+      start,
+      outcomes,
+      loads,
+      update,
+      [Symbol.dispose]: () => registry.dispose(),
+    };
+  }
+
+  it("waits for sync and lands only the latest activation when the target arrives", async () => {
+    using jump = search({ ...live, unconfirmed: true });
+    const first = jump.start("first");
+    await Promise.resolve();
+    expect(jump.outcomes).toEqual([]);
+    first.stop();
+    const repeat = jump.start("repeat");
+    jump.update({
+      ...live,
+      status: "synchronizing",
+      history: { ...live.history, error: "offline" },
+    });
+    await Promise.resolve();
+    expect(jump.outcomes).toEqual([]);
+    jump.update({ ...live, data: Option.some(found), unconfirmed: true });
+    expect(jump.outcomes).toEqual([]);
+    jump.update({ ...live, data: Option.some(found) });
+    expect(await repeat.settled).toMatchObject({ _tag: "found" });
+    expect(jump.outcomes).toHaveLength(1);
+    expect(jump.loads).toHaveLength(0);
+  });
+
+  it("retries a failed history request on the next tap", async () => {
+    let offline = true;
+    using jump = search(partial, (_, update) => {
+      if (offline) {
+        update({ ...partial, history: { ...partial.history, error: "503" } });
+        return { _tag: "error", message: "503" };
+      }
+      update(loaded);
+      return { _tag: "loaded" };
+    });
+    const first = jump.start("first");
+    expect(await first.settled).toEqual(loadFailed);
+    first.stop();
+    offline = false;
+    expect(await jump.start("retry").settled).toMatchObject({ _tag: "found" });
+    expect(jump.loads).toHaveLength(2);
+  });
+
+  it.each([1, 10])("can reach older page %i past ten folded turns", async (targetPage) => {
+    const folds = Array.from({ length: 10 }, (_, i) => {
+      const row = v2MessageRow(`fold-${i}`, i);
+      const deferredWork = {
+        cursor: `work-${i}`,
+        itemCount: 2,
+        lastOrdinal: i,
+        deferredTurn: true as const,
+      };
+      return { ...row, item: { ...row.item, deferredWork } };
+    });
+    const folded = () => ({
+      ...partial,
+      data: Option.some({ ...v2Projection, visibleTurnItems: folds.slice() }),
+    });
+    let pages = 0;
+    using jump = search(folded(), (input, update) => {
+      if (input.workAnchorId) {
+        folds.pop();
+        update(folded());
+      } else if (++pages === targetPage) {
+        update(loaded);
+      }
+      return { _tag: "loaded" };
+    });
+    expect(await jump.start("older").settled).toMatchObject({ _tag: "found" });
+    expect(pages).toBe(targetPage);
+    if (kind === "preview") expect(jump.loads).toHaveLength(targetPage);
+    else if (targetPage === 10) expect(folds.length).toBeLessThan(10);
+  });
+
+  it("retries a page discarded by a resync and stops on a no-op without progress", async () => {
+    using jump = search(partial, (_, update) => {
+      if (jump.loads.length === 1) {
+        update({ ...partial, sequence: 2 });
+        return { _tag: "noop" };
+      }
+      update(loaded);
+      return { _tag: "loaded" };
+    });
+    expect(await jump.start("resync").settled).toMatchObject({ _tag: "found" });
+    expect(jump.loads).toHaveLength(2);
+    using stuck = search(partial, () => ({ _tag: "noop" }));
+    expect(await stuck.start("stuck").settled).toEqual(loadFailed);
+    expect(stuck.loads).toHaveLength(1);
+    using churn = search(partial, (_, update) => {
+      update({ ...partial, sequence: churn.loads.length });
+      return { _tag: "noop" };
+    });
+    expect(await churn.start("churn").settled).toEqual(loadFailed);
+    expect(churn.loads).toHaveLength(3);
+  });
+
+  it("only calls a target missing after exhausting history", async () => {
+    using complete = search(live);
+    expect(await complete.start("gone").settled).toEqual(missing);
+    const gap = { seamItemId: "row", ordinal: 42, afterOrdinal: 1, cursor: "gap" };
+    using capped = search({ ...live, history: { ...live.history, gaps: [gap] } });
+    expect(await capped.start("capped").settled).toEqual(tooFar);
+    expect(capped.loads).toHaveLength(10);
   });
 });
 

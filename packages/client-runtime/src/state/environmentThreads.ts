@@ -321,13 +321,12 @@ function onlyOpenStatsChanged(
 }
 
 function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadState {
+  const live = value.status === "live" && Option.isSome(value.data);
   return {
     ...value,
     data: Option.map(value.data, restoreCachedProjectionVisibility),
-    status:
-      value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
-        ? value.status
-        : statusWithoutLiveData(value.data),
+    status: value.status === "deleted" || live ? value.status : statusWithoutLiveData(value.data),
+    unconfirmed: live ? true : undefined,
     error: Option.none(),
     history: { ...value.history, loading: false, error: null },
   };
@@ -693,6 +692,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           : waiting
             ? ("synchronizing" as const)
             : ("live" as const),
+        unconfirmed: undefined,
         error,
         history,
         sequence,
@@ -1074,6 +1074,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             {
               ...current,
               status: liveAfterBatch ? ("live" as const) : ("synchronizing" as const),
+              unconfirmed: undefined,
               sequence: committedSequence,
             },
           ];
@@ -1162,9 +1163,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* SubscriptionRef.updateSome(state, (current) =>
         Option.isSome(current.data) &&
         current.status !== "deleted" &&
-        current.status !== "live" &&
+        (current.status !== "live" || current.unconfirmed === true) &&
         Option.isNone(current.error)
-          ? Option.some({ ...current, status: "live" as const })
+          ? Option.some({ ...current, status: "live" as const, unconfirmed: undefined })
           : Option.none(),
       );
       return;
@@ -1310,7 +1311,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       jumping && current.data.value.visibleTurnItems.some(({ item }) => reachesTarget(item));
     const targetRunId = range?.runId ?? null;
     const allDeferredTurnAnchors =
-      jumping && !alreadyLoaded && gapSeamItemId === undefined
+      jumping && !range?.singlePage && !alreadyLoaded && gapSeamItemId === undefined
         ? current.data.value.visibleTurnItems
             .filter(
               (row) =>
@@ -1545,14 +1546,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ? null
             : nextEarlierHistoryContinuationBudget(page, continuationBudget);
         const keepPaging =
-          workAnchorId !== undefined
+          range?.singlePage !== true &&
+          (workAnchorId !== undefined
             ? page.nextCursor !== null
             : page.detached !== true &&
               page.hasMoreHistory &&
               (throughStart ||
                 (jumping
                   ? !page.items.some(({ item }) => reachesTarget(item))
-                  : nextBudget !== null));
+                  : nextBudget !== null)));
         if (keepPaging && (page.nextCursor === null || page.nextCursor === fetchCursor))
           return yield* failLoad(
             workAnchorId === undefined
@@ -2035,6 +2037,7 @@ export class EnvironmentThreads extends Context.Service<
         readonly gapSeamItemId?: string | undefined;
         readonly runId?: RunId | null | undefined;
         readonly throughStart?: boolean | undefined;
+        readonly singlePage?: boolean | undefined;
       },
     ) => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
     /** Asks the server about the open thread's pending background items and settles them. */
@@ -2184,6 +2187,7 @@ const make = Effect.gen(function* () {
         options?.detach === undefined &&
           options?.gapSeamItemId === undefined &&
           options?.runId === undefined &&
+          options?.singlePage === undefined &&
           options?.throughStart === undefined
           ? undefined
           : {
@@ -2192,6 +2196,7 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { gapSeamItemId: options.gapSeamItemId }),
               ...(options.runId === undefined ? {} : { runId: options.runId }),
+              ...(options.singlePage === undefined ? {} : { singlePage: options.singlePage }),
               ...(options.throughStart === undefined ? {} : { throughStart: options.throughStart }),
             },
       );

@@ -1,35 +1,34 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseDeepLinkTarget, type DeepLinkTarget } from "@t3tools/client-runtime/deep-links";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  createThreadJumpHistoryAtom,
+  type ThreadJumpRequest as ThreadDeepLinkRequest,
+} from "@t3tools/client-runtime/state/threads";
 import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as Atom from "effect/reactivity/Atom";
-import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { useRouter, type AnyRouter, type ParsedLocation } from "@tanstack/react-router";
+import { useMessages } from "gt-react";
+import { useEffect, useRef } from "react";
 
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { randomUUID } from "../../lib/utils";
+import { isThreadRoutePathname } from "../../threadRoutes";
+import { toastManager } from "../ui/toast";
 import type { TimelineEntry } from "../../session-logic";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
-export type ThreadDeepLinkRequest =
-  | {
-      readonly kind: "message";
-      readonly key: string;
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly messageId: MessageId;
-    }
-  | {
-      readonly kind: "preview";
-      readonly key: string;
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly attachmentId: string;
-    };
+export type { ThreadDeepLinkRequest };
 
-export type ThreadDeepLinkHistory =
-  | { readonly _tag: "loading" }
-  | { readonly _tag: "found" }
-  | { readonly _tag: "exhausted" };
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    threadJumpActivation?: string;
+  }
+}
+
+function nextJumpState() {
+  return { threadJumpActivation: randomUUID() };
+}
 
 export interface ParsedThreadDeepLinkSearch {
   readonly messageId: MessageId | null;
@@ -113,6 +112,7 @@ export type InAppWebDeepLinkNavigation =
   | {
       readonly to: "/$environmentId/$threadId";
       readonly params: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+      readonly state?: typeof nextJumpState;
       readonly search?: {
         readonly message?: MessageId;
         readonly preview?: string;
@@ -136,12 +136,14 @@ export function webDeepLinkNavigateOptions(target: DeepLinkTarget): InAppWebDeep
       return {
         to: "/$environmentId/$threadId",
         params: { environmentId: target.environmentId, threadId: target.threadId },
+        state: nextJumpState,
         search: { message: target.messageId },
       };
     case "thread-preview":
       return {
         to: "/$environmentId/$threadId",
         params: { environmentId: target.environmentId, threadId: target.threadId },
+        state: nextJumpState,
         search: { preview: target.attachmentId },
       };
     case "thread":
@@ -180,190 +182,68 @@ export function timelineRowMatchesDeepLink(
   );
 }
 
-type ThreadDetail<K extends keyof typeof environmentThreadDetails> = Atom.Type<
-  ReturnType<(typeof environmentThreadDetails)[K]>
->;
+const jumpHistoryAtom = createThreadJumpHistoryAtom(
+  environmentThreadDetails.stateAtom,
+  threadEnvironment.loadEarlierHistory,
+);
 
-interface DeepLinkThreadSnapshot {
-  readonly found: boolean;
-  readonly hasMoreHistory: boolean;
-  readonly deferredTurnFolds: number;
-  readonly loadFailed?: true;
-}
-
-function deepLinkThreadSnapshot(input: {
-  readonly thread: ThreadDetail<"quietThreadAtom">;
-  readonly history: ThreadDetail<"historyAtom">;
-  readonly status: ThreadDetail<"statusAtom">;
-  readonly error: ThreadDetail<"errorAtom">;
-  readonly kind: "message" | "preview";
-  readonly targetId: string;
-}): DeepLinkThreadSnapshot | null {
-  if (input.history.loading) return null;
-  if (input.thread === null) {
-    if (input.status === "deleted") {
-      return { found: false, hasMoreHistory: false, deferredTurnFolds: 0 };
-    }
-    return input.error === null
-      ? null
-      : { found: false, hasMoreHistory: false, deferredTurnFolds: 0, loadFailed: true };
-  }
-  const found = input.thread.projection.visibleTurnItems.some(({ item }) => {
-    if (input.kind === "preview") {
-      return (
-        item.type === "dynamic_tool" &&
-        item.status === "completed" &&
-        htmlRenderFromToolItem(item)?.attachmentId === input.targetId
-      );
-    }
-    if (item.type === "assistant_message" || item.type === "user_message") {
-      return item.messageId === input.targetId;
-    }
-    if (item.type === "proposed_plan") {
-      return item.id === input.targetId;
-    }
-    return (
-      item.type === "dynamic_tool" &&
-      item.id === input.targetId &&
-      item.status === "completed" &&
-      sentMessageFromToolItem(item) !== undefined
-    );
-  });
-  const deferredTurnFolds = input.thread.projection.visibleTurnItems.filter(
-    (row) => row.item.deferredWork?.deferredTurn === true,
-  ).length;
+export function threadLinkLocation(location: ParsedLocation) {
+  const { messageId, previewAttachmentId, openInbox } = readThreadDeepLinkSearch(
+    location.searchStr,
+  );
+  if (messageId === null && previewAttachmentId === null && !openInbox) return null;
   return {
-    found,
-    hasMoreHistory:
-      input.history.hasMoreHistory ||
-      (input.history.gaps?.length ?? 0) > 0 ||
-      deferredTurnFolds > 0,
-    deferredTurnFolds,
+    key: location.state.threadJumpActivation ?? location.state.__TSR_key ?? location.href,
+    pathname: location.pathname,
+    searchStr: location.searchStr,
   };
 }
 
-function waitForSettledSnapshot(
-  registry: AtomRegistry.AtomRegistry,
-  atom: Atom.Atom<DeepLinkThreadSnapshot | null>,
-  signal: AbortSignal,
-): Promise<DeepLinkThreadSnapshot | null> {
-  return new Promise((resolve) => {
-    let unsubscribe: (() => void) | null = null;
-    let settled = false;
-    const finish = (value: DeepLinkThreadSnapshot | null) => {
-      if (settled) return;
-      settled = true;
-      unsubscribe?.();
-      signal.removeEventListener("abort", onAbort);
-      resolve(value);
-    };
-    const onAbort = () => finish(null);
-    const check = (value: DeepLinkThreadSnapshot | null) => {
-      if (value !== null) finish(value);
-    };
-    signal.addEventListener("abort", onAbort);
-    unsubscribe = registry.subscribe(atom, check);
-    if (settled) unsubscribe();
-    else check(registry.get(atom));
+export function threadJumpFromLocation(
+  location: ReturnType<typeof threadLinkLocation>,
+  ref: ScopedThreadRef,
+): ThreadDeepLinkRequest | null {
+  // The next location can reach the outgoing chat before its route params change.
+  if (!location || !isThreadRoutePathname(location.pathname, ref)) return null;
+  const { messageId, previewAttachmentId } = readThreadDeepLinkSearch(location.searchStr);
+  const { key } = location;
+  if (previewAttachmentId !== null) {
+    return { ...ref, kind: "preview", key, attachmentId: previewAttachmentId };
+  }
+  return messageId === null ? null : { ...ref, kind: "message", key, messageId };
+}
+
+export function consumeThreadJump(router: AnyRouter, request: ThreadDeepLinkRequest) {
+  const location = router.latestLocation;
+  if (threadJumpFromLocation(threadLinkLocation(location), request)?.key !== request.key) return;
+  const params = new URLSearchParams(location.searchStr);
+  params.delete("preview");
+  params.delete("message");
+  const search = params.size > 0 ? `?${params}` : "";
+  const hash = location.hash ? `#${location.hash}` : "";
+  return router.navigate({
+    href: `${location.pathname}${search}${hash}`,
+    replace: true,
+    resetScroll: false,
+    state: ({ threadJumpActivation: _activation, ...state }) => state,
   });
 }
 
-const MAX_DEEP_LINK_PAGES = 10;
-
-interface DeepLinkHistoryKey {
-  readonly key: string;
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly kind: "message" | "preview";
-  readonly targetId: string;
-}
-
-const deepLinkHistoryAtom = Atom.family(
-  ({ key, environmentId, threadId, kind, targetId }: DeepLinkHistoryKey) => {
-    const ref = { environmentId, threadId };
-    const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
-    const historyAtom = environmentThreadDetails.historyAtom(ref);
-    const statusAtom = environmentThreadDetails.statusAtom(ref);
-    const errorAtom = environmentThreadDetails.errorAtom(ref);
-    const settledAtom = Atom.make((get) =>
-      deepLinkThreadSnapshot({
-        thread: get(threadAtom),
-        history: get(historyAtom),
-        status: get(statusAtom),
-        error: get(errorAtom),
-        kind,
-        targetId,
-      }),
-    );
-    return Atom.make((get): ThreadDeepLinkHistory => {
-      const controller = new AbortController();
-      get.addFinalizer(() => controller.abort());
-      void (async () => {
-        let attempts = 0;
-        let folds = Number.POSITIVE_INFINITY;
-        while (!controller.signal.aborted) {
-          const snapshot = await waitForSettledSnapshot(
-            get.registry,
-            settledAtom,
-            controller.signal,
-          );
-          if (snapshot === null || controller.signal.aborted) return;
-          if (snapshot.found) {
-            get.setSelf({ _tag: "found" });
-            return;
-          }
-          if (snapshot.loadFailed || !snapshot.hasMoreHistory) {
-            get.setSelf({ _tag: "exhausted" });
-            return;
-          }
-          if (snapshot.deferredTurnFolds >= folds) attempts += 1;
-          folds = snapshot.deferredTurnFolds;
-          if (attempts >= MAX_DEEP_LINK_PAGES) {
-            get.setSelf({ _tag: "exhausted" });
-            return;
-          }
-          const result = await runAtomCommand(
-            get.registry,
-            threadEnvironment.loadEarlierHistory,
-            {
-              environmentId,
-              input:
-                kind === "message"
-                  ? { threadId, throughEntryId: targetId, detach: true }
-                  : { threadId },
-            },
-            { label: "load deep-linked thread history", reportFailure: false },
-          );
-          if (controller.signal.aborted) return;
-          if (
-            result._tag === "Failure" ||
-            result.value._tag === "error" ||
-            result.value._tag === "noop"
-          ) {
-            get.setSelf({ _tag: "exhausted" });
-            return;
-          }
-        }
-      })();
-      return { _tag: "loading" };
-    }).pipe(Atom.withLabel(`thread-deep-link:history:${key}`));
-  },
-);
-
-const NO_DEEP_LINK_HISTORY_ATOM = Atom.make<ThreadDeepLinkHistory>({ _tag: "loading" });
-
-export function useThreadDeepLinkHistory(
-  request: ThreadDeepLinkRequest | null,
-): ThreadDeepLinkHistory {
-  return useAtomValue(
-    request === null
-      ? NO_DEEP_LINK_HISTORY_ATOM
-      : deepLinkHistoryAtom({
-          key: request.key,
-          environmentId: request.environmentId,
-          threadId: request.threadId,
-          kind: request.kind,
-          targetId: request.kind === "message" ? request.messageId : request.attachmentId,
-        }),
-  );
+export function useThreadDeepLink(request: ThreadDeepLinkRequest | null) {
+  const router = useRouter();
+  const messages = useMessages();
+  const history = useAtomValue(jumpHistoryAtom(request));
+  const consumed = useRef<string | null>(null);
+  const settle = useStableCallback((jump: ThreadDeepLinkRequest, failure?: string) => {
+    if (consumed.current === jump.key) return;
+    const navigation = consumeThreadJump(router, jump);
+    if (!navigation) return;
+    consumed.current = jump.key;
+    if (failure) toastManager.add({ type: "info", title: messages(failure) });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- settle failed searches in the router even when the chat has no timeline rows
+  useEffect(() => {
+    if (request && history._tag === "failed") settle(request, history.message);
+  }, [history, request, settle]);
+  return { request: history._tag === "found" ? request : null, settle };
 }
