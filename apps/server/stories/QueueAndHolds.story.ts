@@ -932,6 +932,7 @@ describe("Spec: Queue and Holds", () => {
       Story.runningTurn(t1, "active"),
       Story.when(Thread.queue(t1, "/compact"), Thread.queue(t1, "still held")),
       Story.emit(Provider.turnFailed(t1, { message: "HTTP 502" })),
+      Story.when(Thread.stop(t1)),
       Story.runs(t1, ["failed", "queued:held", "queued:held"]),
 
       Story.when(Thread.send(t1, "agent work", { createdBy: "agent", creationSource: "mcp" })),
@@ -1025,6 +1026,7 @@ describe("Spec: Queue and Holds", () => {
       Story.runningTurn(t1, "active"),
       Story.when(Thread.queue(t1, "follow-up"), Thread.queue(t1, "still held")),
       Story.emit(Provider.turnFailed(t1, { message: "HTTP 502" })),
+      Story.when(Thread.stop(t1)),
       Story.when(Thread.send(t1, "agent work", { createdBy: "agent", creationSource: "mcp" })),
       Story.turnStarts(t1, /agent work/),
       Story.emit(Provider.turnCompleted(t1)),
@@ -1045,6 +1047,7 @@ describe("Spec: Queue and Holds", () => {
         Story.runningTurn(t1, "active"),
         Story.when(Thread.queue(t1, "follow-up"), Thread.queue(t1, "still held")),
         Story.emit(Provider.turnFailed(t1, { message: "HTTP 502" })),
+        Story.when(Thread.stop(t1)),
         Story.runs(t1, ["failed", "queued:held", "queued:held"]),
         Story.when(Thread.send(t1, "agent work", { createdBy: "agent", creationSource: "mcp" })),
         Story.turnStarts(t1, /agent work/),
