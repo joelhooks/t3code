@@ -98,7 +98,7 @@ import {
   View,
 } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
 import {
   useAtomValueWhileVisible,
   useSyncExternalStoreWhileVisible,
@@ -126,7 +126,7 @@ import type { Preferences } from "../../state/preferences.logic.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import {
   environmentOperateScopesAtom,
-  environmentServerConfigsAtom,
+  threadGroupEnvironmentIdsAtom,
   threadShellSyncAtom,
   threadListEnvironmentsAtom,
   useDeadlinePassed,
@@ -193,6 +193,7 @@ import {
   setActiveThreadSearch,
 } from "./threadSearchHistory.ts";
 import {
+  requestSearchMatchJump,
   ThreadListRow,
   threadRowsEqual,
   type ThreadRowContext,
@@ -588,7 +589,7 @@ const STATUS_SHOW_DELAY_MS = 800;
 
 /**
  * apps/mobile's WorkspaceConnectionStatusProvider: the connection status, once it has lasted
- * long enough that a brief reconnect does not flash it.
+ * long enough since the app was opened that a brief reconnect does not flash it.
  */
 function useConnectionStatus() {
   const m = useMessages();
@@ -600,7 +601,7 @@ function useConnectionStatus() {
     syncingRows,
     useAtomValue(quietThreadSyncAtom),
   );
-  const hasStatus = presentation !== null;
+  const hasStatus = useAppForeground() && presentation !== null;
   const [since, setSince] = useState(() => (hasStatus ? Date.now() : null));
   // oxlint-disable-next-line react/purity -- reads the clock only in the render-phase adjustment that runs when the status appears
   if (hasStatus !== (since !== null)) setSince(hasStatus ? Date.now() : null);
@@ -684,7 +685,10 @@ function ChatsContent() {
   const environments = useAtomValueWhileVisible(workspaceConnections.environmentsAtom, focused);
   const listEnvironments = useAtomValueWhileVisible(threadListEnvironmentsAtom, focused);
   const operateScopes = useAtomValueWhileVisible(environmentOperateScopesAtom, focused);
-  const serverConfigs = useAtomValueWhileVisible(environmentServerConfigsAtom, focused);
+  const threadGroupEnvironmentIds = useAtomValueWhileVisible(
+    threadGroupEnvironmentIdsAtom,
+    focused,
+  );
   const preferences = useAtomValueWhileVisible(preferencesAtom, focused);
   const connectionStatus = useConnectionStatus();
   const changeQuery = useCallback((text: string) => {
@@ -835,7 +839,7 @@ function ChatsContent() {
             project.archivedAt == null &&
             connectedEnvironmentIds.has(environmentId) &&
             operateScopes.get(environmentId)?.canOperate === true &&
-            serverConfigs.get(environmentId)?.settings.threadGroupsEnabled === true
+            threadGroupEnvironmentIds.has(environmentId)
             ? (projectDisplayNameByKey.get(`${environmentId}:${projectId}`) ?? project.title)
             : null;
         },
@@ -848,7 +852,7 @@ function ChatsContent() {
       projectDisplayNameByKey,
       connectedEnvironmentIds,
       operateScopes,
-      serverConfigs,
+      threadGroupEnvironmentIds,
       labelByEnvironmentId,
     ],
   );
@@ -1758,6 +1762,7 @@ function ChatsContent() {
       );
       return true;
     }
+    requestSearchMatchJump(contextFor(entry).searchMatch);
     rememberActiveThreadSearch();
     openAppLink({
       kind: "thread",

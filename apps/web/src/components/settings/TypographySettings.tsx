@@ -42,6 +42,7 @@ import {
   isAdvancedTypographyTarget,
   revealSettingsSearchTarget,
   useSearchableSetting,
+  useSettingsSubsection,
 } from "./settingsSearch";
 
 let fontDefaultFamilies: { readonly sans: string | null; readonly code: string | null } | undefined;
@@ -385,7 +386,7 @@ function SimpleFontRows() {
 }
 
 export function TypographySection() {
-  const gt = useGT();
+  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const [advanced, setAdvanced] = useLocalStorage(
     TYPOGRAPHY_ADVANCED_STORAGE_KEY,
@@ -403,7 +404,7 @@ export function TypographySection() {
   const showAdvanced =
     advanced || (searchTargetId !== null && isAdvancedTypographyTarget(searchTargetId));
   return (
-    <SettingsSection id="typography" title={gt`Typography`}>
+    <SettingsSection {...subsection("typography")}>
       {showAdvanced ? <FontSettingsGroup /> : <SimpleFontRows />}
       <WordWrapRow />
       <GeistMonoHighlightRow />

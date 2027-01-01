@@ -4083,6 +4083,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                     ? ensureInlineContextReferences(
                         prompt,
                         [...accepted, ...replacements.values()].map(fileContextReference),
+                        options.addition?.later,
                       )
                     : prompt,
                   files: insertInAddedOrder(retained, accepted, options?.addition),
@@ -4843,7 +4844,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           for (const record of ownedRecords) {
             if (!persistedById.has(record.id)) persistedById.set(record.id, record);
           }
-          return get().syncPersistedAttachments(threadRef, [...persistedById.values()]);
+          // A reload restores the images in the order of these records.
+          return get().syncPersistedAttachments(
+            threadRef,
+            current.images.flatMap(({ id }) => persistedById.get(id) ?? []),
+          );
         },
         clearComposerContent: (threadRef, options) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";

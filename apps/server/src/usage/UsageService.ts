@@ -1955,7 +1955,7 @@ export const make = Effect.gen(function* () {
     const rateModelResolver = (provider: UsageProviderKind, model: string) =>
       providerRateModels.get(provider)?.(model);
 
-    const t3Sessions = yield* server.t3Sessions();
+    const t3SessionOptions = yield* server.t3Sessions();
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -1967,7 +1967,7 @@ export const make = Effect.gen(function* () {
       modelAliases,
       rateModel: rateModelResolver,
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
-      t3Sessions,
+      ...t3SessionOptions,
     });
 
     let resolvedAny = false;

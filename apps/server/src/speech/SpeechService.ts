@@ -960,7 +960,7 @@ const make = Effect.gen(function* () {
       : undefined;
     let nativeOptions: Parameters<LoadedModel["begin"]>[0] = { timestamps: "none" };
     const beginStream = async () => {
-      translateToEnglish = translatesToEnglish(streamModel);
+      translateToEnglish = definition.supportsTranslation && translatesToEnglish(streamModel);
       const vocabulary =
         streamModel.supportsVocabulary && !translateToEnglish && recognitionWords.length
           ? recognitionWords

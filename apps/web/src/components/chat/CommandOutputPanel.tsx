@@ -98,6 +98,7 @@ export function CommandOutputPanel(props: {
       <div
         ref={scrollRef}
         data-geist-highlight-surface="output"
+        aria-keyshortcuts="Space Shift+Space"
         onScroll={(event) => {
           const element = event.currentTarget;
           followRef.current =

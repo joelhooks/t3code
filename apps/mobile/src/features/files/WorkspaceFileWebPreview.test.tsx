@@ -99,6 +99,7 @@ vi.mock("../../components/ui/useBarInset", () => ({
   useBarOverlap: () => 0,
   useContentBottomInset: () => 0,
   usePreventHeaderMinimization: () => {},
+  useUnadjustedBottomInset: () => 0,
 }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
 vi.mock("../../lib/attachmentDownload", () => ({ downloadAttachmentForPreview: vi.fn() }));

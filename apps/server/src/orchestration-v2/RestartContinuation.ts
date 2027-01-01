@@ -2,6 +2,8 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  idleCompactionOf,
+  isCompactionCommandMessage,
   isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
@@ -18,6 +20,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import { backgroundWorkRefusals, type GetThreadRecords } from "./BackgroundWorkRefusal.ts";
 import { ranOnSince } from "./contextBoundary.ts";
+import { isPromptCacheWarm } from "./IdleCompaction.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -258,6 +261,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     readonly threadId: ThreadId;
     readonly sourceRunId: RunId;
     readonly processLossCount?: number;
+    readonly unheldQueuedRunIds?: ReadonlyArray<RunId>;
     readonly cause?: BackgroundWorkLossCause;
   }) {
     const ids = { threadId: input.threadId, sourceRunId: input.sourceRunId };
@@ -297,11 +301,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       !continuationFailedBeforePrompt(source, projection.providerTurns)
     )
       return yield* skip("source-ineligible");
+    const settled = isRestartNoteSource(source, projection.providerTurns);
     const reason = restartContinuationBlockReason(
       projection,
       source,
       yield* DateTime.now,
-      ranOutOfMemory || isRestartNoteSource(source, projection.providerTurns),
+      ranOutOfMemory || settled,
     );
     if (reason) return yield* skip(reason);
     const prompts = yield* readSessionPrompts(threads.getThreadRecords, input.threadId, projection);
@@ -340,8 +345,24 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const sourceMessage = (yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);
-    if (sourceMessage !== undefined && isNativeMaintenanceCommand(sourceMessage))
+    const compact =
+      sourceMessage && isCompactionCommandMessage(sourceMessage) ? sourceMessage : undefined;
+    if (sourceMessage && isNativeMaintenanceCommand(sourceMessage) && (!compact || settled))
       return yield* skip("maintenance-command");
+    // With nothing waiting, this /compact only pays off while the cache it was sent to beat is warm.
+    if (
+      compact &&
+      idleCompactionOf(compact) === "beforeCacheExpires" &&
+      !projection.runs.some(
+        (run) => run.status === "queued" && input.unheldQueuedRunIds?.includes(run.id),
+      ) &&
+      !isPromptCacheWarm(
+        projection.providerTurns,
+        source.providerThreadId,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      )
+    )
+      return yield* skip("prompt-cache-expired");
     const note = restartContinuationNote(
       source,
       projection.runs,
@@ -363,24 +384,28 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         commandId: CommandId.make(`command:restart-continuation:${input.sourceRunId}`),
         threadId: input.threadId,
         messageId,
-        text,
-        notification: {
-          source: { kind: "system" },
-          outcome: "updated",
-          summary: ranOutOfMemory
-            ? "The agent ran out of memory, and T3 Code resumed this turn"
-            : input.cause === "provider_exit"
-              ? "The agent runtime exited and stopped background work"
-              : note.settled
-                ? "T3 Code restarted and stopped background work"
-                : "T3 Code restarted and resumed this turn",
-          detail: text,
-        },
+        text: compact?.text ?? text,
+        idleCompaction: compact && idleCompactionOf(compact),
+        notification: compact
+          ? undefined
+          : {
+              source: { kind: "system" },
+              outcome: "updated",
+              summary: ranOutOfMemory
+                ? "The agent ran out of memory, and T3 Code resumed this turn"
+                : input.cause === "provider_exit"
+                  ? "The agent runtime exited and stopped background work"
+                  : note.settled
+                    ? "T3 Code restarted and stopped background work"
+                    : "T3 Code restarted and resumed this turn",
+              detail: text,
+            },
         attachments: [],
         modelSelection: source.modelSelection,
         dispatchMode: { type: "start_immediately" },
-        createdBy: "agent",
-        creationSource: "server",
+        createdBy: compact?.createdBy ?? "agent",
+        // A client send would release all holds. An agent's source distinguishes manual and idle compactions.
+        creationSource: compact?.createdBy === "agent" ? compact.creationSource : "server",
         restartContinuationOfRunId: input.sourceRunId,
       })
       .pipe(

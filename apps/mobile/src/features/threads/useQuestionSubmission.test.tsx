@@ -17,6 +17,7 @@ const question = {
 };
 
 function mount(questions = [question]) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   const root = createRoot(document.createElement("div"));
   const props = {
@@ -56,6 +57,7 @@ function mount(questions = [question]) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -178,21 +180,22 @@ it("keeps the original send when the footer changes height and scrolls 50 ms aft
   expect(card.props.onSubmit).toHaveBeenCalledOnce();
 });
 
-it.each(["drag", "unblock"])(
-  "cancels on %s and restarts only the guard, measured from the last event",
+it.each(["onScroll", "onScrollEndDrag", "onMomentumScrollEnd", "unblock"] as const)(
+  "cancels a pending answer on drag or block and guards taps for 600 ms after %s",
   (event) => {
     using card = mount();
     vi.advanceTimersByTime(600);
     card.actions.selectOption(question, "Blue");
     vi.advanceTimersByTime(100);
     if (event === "unblock") card.render(true);
-    else card.actions.beginDrag();
+    else card.actions.scrollHandlers.onScrollBeginDrag();
     vi.advanceTimersByTime(500);
     if (event === "unblock") card.render(false);
-    else card.actions.restartGuard();
+    else card.actions.scrollHandlers[event]();
     vi.advanceTimersByTime(599);
     card.actions.skip();
-    card.actions.selectOption(question, "Blue");
+    card.actions.selectOption(question, "Green");
+    expect(card.props.onSelectOption).toHaveBeenLastCalledWith("first", question, "Green");
     vi.advanceTimersByTime(201);
     expect(card.props.onSubmit).not.toHaveBeenCalled();
     card.actions.selectOption(question, "Blue");

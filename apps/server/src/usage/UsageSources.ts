@@ -39,6 +39,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import type { AggregateOptions } from "./usageAggregation.ts";
 import { hashCacheDiscriminator } from "./usageTranscriptReader.ts";
 
 /** What a scan needs from the settings. Provider logins and environments never leave the server. */
@@ -99,7 +100,10 @@ export class UsageSources extends Context.Service<
       readonly settingsId: string;
     }) => Effect.Effect<ReadonlyArray<UsageAccessRequest>, UsageReadError>;
     /** Sessions T3 Code ran, by the provider's own id. */
-    readonly t3Sessions: () => Effect.Effect<ReadonlySet<string>, UsageReadError>;
+    readonly t3Sessions: () => Effect.Effect<
+      Pick<AggregateOptions, "t3Sessions" | "t3ProviderSessions">,
+      UsageReadError
+    >;
     /** Null when the document could not be fetched. */
     readonly fetchRates: (input: {
       readonly url: string;
@@ -112,6 +116,10 @@ const encodeKey = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "transcripts" ? [{ driver, reader: driver.usage }] : [],
+);
+
+const readersByDriver = new Map<string, (typeof transcriptReaders)[number]["reader"]>(
+  transcriptReaders.map(({ driver, reader }) => [driver.driverKind, reader]),
 );
 
 const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
@@ -180,30 +188,43 @@ export const make = Effect.gen(function* () {
   // Without them usage still adds up, only not how much of it T3 Code ran. An imported session ran
   // elsewhere until T3 Code resumes it, and then a run attempt names it.
   const t3Sessions = Effect.fn("UsageSources.t3Sessions")(function* () {
-    return yield* sql<{ readonly sessionId: string }>`
-      SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS "sessionId"
-      FROM orchestration_v2_projection_provider_threads
-      WHERE json_extract(payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
-        AND COALESCE(thread_id, '') NOT LIKE 'import:%'
-        AND COALESCE(thread_id, '') NOT LIKE 'thread:import:%'
-      UNION
-      SELECT json_extract(payload_json, '$.nativeConversationHeadRef.nativeId')
-      FROM orchestration_v2_projection_provider_threads
-      WHERE json_extract(payload_json, '$.nativeConversationHeadRef.nativeId') IS NOT NULL
-        AND COALESCE(thread_id, '') NOT LIKE 'import:%'
-        AND COALESCE(thread_id, '') NOT LIKE 'thread:import:%'
-      UNION
-      -- A thread that moved on to a new session only names the last one. Its attempts keep the rest.
-      SELECT json_extract(payload_json, '$.nativeThreadId')
-      FROM orchestration_v2_projection_run_attempts
-      WHERE json_extract(payload_json, '$.nativeThreadId') IS NOT NULL
-    `.pipe(
+    return yield* sql<{ readonly sessionId: string; readonly driver: string | null }>`
+    SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS "sessionId", driver
+    FROM orchestration_v2_projection_provider_threads
+    WHERE json_extract(payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
+      AND COALESCE(thread_id, '') NOT LIKE 'import:%'
+      AND COALESCE(thread_id, '') NOT LIKE 'thread:import:%'
+    UNION
+    SELECT json_extract(payload_json, '$.nativeConversationHeadRef.nativeId'), driver
+    FROM orchestration_v2_projection_provider_threads
+    WHERE json_extract(payload_json, '$.nativeConversationHeadRef.nativeId') IS NOT NULL
+      AND COALESCE(thread_id, '') NOT LIKE 'import:%'
+      AND COALESCE(thread_id, '') NOT LIKE 'thread:import:%'
+    UNION
+    -- A thread that moved on to a new session only names the last one. Its attempts keep the rest.
+    SELECT json_extract(attempt.payload_json, '$.nativeThreadId'), provider_thread.driver
+    FROM orchestration_v2_projection_run_attempts AS attempt
+    LEFT JOIN orchestration_v2_projection_provider_threads AS provider_thread
+      ON provider_thread.provider_thread_id = attempt.provider_thread_id
+    WHERE json_extract(attempt.payload_json, '$.nativeThreadId') IS NOT NULL
+  `.pipe(
       readOnly,
-      Effect.map((rows): ReadonlySet<string> => new Set(rows.map(({ sessionId }) => sessionId))),
+      Effect.map((rows) => {
+        const t3Sessions = new Set<string>();
+        const t3ProviderSessions = new Map<UsageProviderKind, Set<string>>();
+        for (const { sessionId, driver } of rows) {
+          t3Sessions.add(sessionId);
+          const reader = driver === null ? undefined : readersByDriver.get(driver);
+          const recordedId = reader?.sessionIdOf?.(sessionId);
+          if (reader === undefined || recordedId === undefined) continue;
+          const ids = t3ProviderSessions.get(reader.provider);
+          if (ids === undefined) t3ProviderSessions.set(reader.provider, new Set([recordedId]));
+          else ids.add(recordedId);
+        }
+        return { t3Sessions, t3ProviderSessions };
+      }),
       Effect.catchCause((cause) =>
-        Effect.logWarning("Could not read which sessions T3 Code ran", cause).pipe(
-          Effect.as<ReadonlySet<string>>(new Set()),
-        ),
+        Effect.logWarning("Could not read which sessions T3 Code ran", cause).pipe(Effect.as({})),
       ),
     );
   });

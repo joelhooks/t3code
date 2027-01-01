@@ -492,6 +492,7 @@ const makeLayerConfigSources = () => {
     Layer.succeed(
       DirectEndpoints.DirectEndpoints,
       DirectEndpoints.DirectEndpoints.of({
+        subscribeChanges: Effect.succeed(Stream.empty),
         resolveAvailable: () => Effect.succeed([]),
         resolve: () => Effect.succeed([]),
       }),
@@ -1845,9 +1846,8 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           }),
       );
       client.stdin.write("\n");
-      assert.equal(yield* Queue.take(pongs), "plain");
-      const compressed = yield* Queue.take(pongs).pipe(Effect.timeoutOption("2 seconds"));
-      assert.equal(Option.getOrUndefined(compressed), "permessage-deflate");
+      const blocked = yield* takePongs.pipe(Effect.timeoutOption("2 seconds"));
+      assert.deepEqual(Option.getOrUndefined(blocked), ["permessage-deflate", "plain"]);
     }).pipe(Effect.scoped),
 );
 
@@ -1938,6 +1938,7 @@ it.effect.each([
         Layer.succeed(
           DirectEndpoints.DirectEndpoints,
           DirectEndpoints.DirectEndpoints.of({
+            subscribeChanges: Effect.succeed(Stream.empty),
             resolveAvailable: () =>
               Effect.suspend(() => {
                 resolveAvailableCalls += 1;
@@ -2171,6 +2172,7 @@ it.effect(
         Layer.succeed(
           DirectEndpoints.DirectEndpoints,
           DirectEndpoints.DirectEndpoints.of({
+            subscribeChanges: Effect.succeed(Stream.empty),
             resolveAvailable: () => Effect.succeed(bound),
             resolve: () => Deferred.await(finishDirect).pipe(Effect.as(endpoints)),
           }),

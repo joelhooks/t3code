@@ -11,7 +11,7 @@ import {
 } from "@t3tools/shared/textDirection";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -48,6 +48,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
+import { deriveQuestionTextMaxHeight } from "./pendingUserInputLayout";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -136,6 +137,45 @@ function QuestionText(props: {
   );
 }
 
+function QuestionLayout(props: {
+  readonly text: ReactNode;
+  readonly cardMaxHeight: DerivedValue<number>;
+  readonly footerHeight: SharedValue<number>;
+  readonly hasNext: boolean;
+  readonly scrollHandlers: ReturnType<typeof useQuestionSubmission>["scrollHandlers"];
+  readonly children: ReactNode;
+}) {
+  const { cardMaxHeight, footerHeight, hasNext } = props;
+  const answersHeight = useSharedValue(0);
+  const textStyle = useAnimatedStyle(() => ({
+    maxHeight: deriveQuestionTextMaxHeight({
+      cardMaxHeight: cardMaxHeight.value,
+      footerHeight: footerHeight.value,
+      answersHeight: answersHeight.value,
+      hasNext,
+    }),
+  }));
+  return (
+    <View className="gap-2 pt-1">
+      <Animated.ScrollView
+        bounces={false}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        {...props.scrollHandlers}
+        style={[{ flexGrow: 0 }, textStyle]}
+      >
+        {props.text}
+      </Animated.ScrollView>
+      <View
+        className="gap-2"
+        onLayout={(event) => answersHeight.set(event.nativeEvent.layout.height)}
+      >
+        {props.children}
+      </View>
+    </View>
+  );
+}
+
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const m = useMessages();
@@ -170,6 +210,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
   const cardHeight = useSharedValue(0);
+  const footerHeight = useSharedValue(0);
   const notifyCoverage = () => {
     // The card resizes with the keyboard every frame, so easing each sample would leave the
     // feed inset and floating controls trailing it.
@@ -268,10 +309,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         contentContainerClassName="gap-2.5 pb-1"
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
-        onScroll={actions.restartGuard}
-        onScrollBeginDrag={actions.beginDrag}
-        onScrollEndDrag={actions.restartGuard}
-        onMomentumScrollEnd={actions.restartGuard}
+        {...actions.scrollHandlers}
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
@@ -283,18 +321,26 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             </T>
           </Text>
         ) : null}
-        {props.pendingUserInput.questions.map((question) => {
+        {props.pendingUserInput.questions.map((question, index) => {
           const draft = props.drafts[question.id];
           return (
-            <View key={question.id} className="gap-2 pt-1">
-              <QuestionText
-                markdown={question.question}
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={props.workspaceRoot}
-                setDirection={setDirection}
-                preserveSoftBreaks
-              />
+            <QuestionLayout
+              key={question.id}
+              cardMaxHeight={maxHeight}
+              footerHeight={footerHeight}
+              hasNext={index < count - 1}
+              scrollHandlers={actions.scrollHandlers}
+              text={
+                <QuestionText
+                  markdown={question.question}
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  workspaceRoot={props.workspaceRoot}
+                  setDirection={setDirection}
+                  preserveSoftBreaks
+                />
+              }
+            >
               {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                 <Text
                   textRole="footnote"
@@ -394,43 +440,51 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                   onInputFocusChange={props.onInputFocusChange}
                 />
               ) : null}
-            </View>
+            </QuestionLayout>
           );
         })}
       </ScrollView>
-      <View className="flex-row items-center gap-3">
-        <ControlPill
-          accessibilityLabel={gt`Collapse user input`}
-          icon="chevron.down"
-          onPress={props.onToggleCollapsed}
-        />
-        <View className="min-w-0 flex-1">
-          <Button
-            label={m(submit.label)}
-            fullWidth
-            tone={submit.tone}
-            disabled={!props.canOperateThread || responseDisabled || submit.disabled}
-            onPress={submit.isSkip ? actions.skip : actions.submit}
+      <View
+        className="gap-2.5"
+        onLayout={(event) => {
+          footerHeight.set(event.nativeEvent.layout.height);
+          actions.restartGuard();
+        }}
+      >
+        <View className="flex-row items-center gap-3">
+          <ControlPill
+            accessibilityLabel={gt`Collapse user input`}
+            icon="chevron.down"
+            onPress={props.onToggleCollapsed}
           />
+          <View className="min-w-0 flex-1">
+            <Button
+              label={m(submit.label)}
+              fullWidth
+              tone={submit.tone}
+              disabled={!props.canOperateThread || responseDisabled || submit.disabled}
+              onPress={submit.isSkip ? actions.skip : actions.submit}
+            />
+          </View>
+          {stopButton(false)}
         </View>
-        {stopButton(false)}
+        {props.pendingUserInput.dismissible ? (
+          <Button
+            label={gt`Dismiss without answering`}
+            tone="text"
+            disabled={isResponding}
+            onPress={() => {
+              actions.cancel();
+              void props.onDismiss();
+            }}
+          />
+        ) : null}
+        {!props.canOperateThread ? (
+          <Text className="font-sans text-xs text-foreground-tertiary">
+            <T>This connection cannot submit answers.</T>
+          </Text>
+        ) : null}
       </View>
-      {props.pendingUserInput.dismissible ? (
-        <Button
-          label={gt`Dismiss without answering`}
-          tone="text"
-          disabled={isResponding}
-          onPress={() => {
-            actions.cancel();
-            void props.onDismiss();
-          }}
-        />
-      ) : null}
-      {!props.canOperateThread ? (
-        <Text className="font-sans text-xs text-foreground-tertiary">
-          <T>This connection cannot submit answers.</T>
-        </Text>
-      ) : null}
     </Animated.View>
   );
   return (

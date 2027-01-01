@@ -181,8 +181,6 @@ vi.mock("./use-thread-selection", () => ({
   }),
 }));
 vi.mock("./use-thread-detail", () => ({
-  useSelectedThreadProjection: () =>
-    state.projection === null ? null : { projection: state.projection },
   useSelectedThreadOutline: () =>
     state.projection === null ? null : { projection: state.projection },
   useQuietThreadStructure: (ref: unknown) =>
@@ -303,6 +301,7 @@ beforeEach(() => {
   };
   state.freshPending = false;
   state.questionDrafts = {};
+  makeThreadRequestsResolvedAnnouncer(EnvironmentId.make("secondary"), ThreadId.make("thread"))([]);
   appAtomRegistry.set(composerDraftsAtom, {});
   appAtomRegistry.set(composerAttachmentUploadsAtom, {});
   appAtomRegistry.set(questionAttachmentPreparationAtom, {});
@@ -357,6 +356,16 @@ function optionalCard(id: string, question = state.question) {
     send: (optionTaps = 1) =>
       card.onSubmitUserInput({ expectedOption: value, elapsedMs: 900, optionTaps }),
   };
+}
+
+function resolveQuestion(id: RuntimeRequestId, answers: Record<string, string>) {
+  const announce = makeThreadRequestsResolvedAnnouncer(
+    EnvironmentId.make("secondary"),
+    ThreadId.make("thread"),
+  );
+  announce([{ id, status: "pending" }]);
+  state.pendingRequests = { approvals: [], userInputs: [] };
+  announce([{ id, status: "resolved", answers }]);
 }
 
 function recoverQuestion(request: PendingThreadRequests["userInputs"][number]) {
@@ -878,11 +887,21 @@ describe("mobile task permissions", () => {
 
       if (closed === "dismissed") {
         state.grantedEnvironments.add(environmentId);
-        await useSelectedThreadRequests().onDismissUserInput();
+        const card = recoverQuestion(state.pendingRequests.userInputs[0]!);
+        await card.onDismissUserInput();
+        const accepted = useSelectedThreadRequests();
+        expect(accepted.respondingUserInputId).toBe(requestId);
+        expect(accepted.activePendingUserInputAnswers).toEqual({ language: typed });
+        await card.onDismissUserInput();
+        await accepted.onSubmitUserInput();
         expect(state.dismiss).toHaveBeenCalledOnce();
+        expect(state.answer).not.toHaveBeenCalled();
+        expect(Alert.alert).not.toHaveBeenCalled();
+        expect(state.draft.text).toBe("");
       }
       const announce = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
       announce([{ id: requestId, status: "pending" }]);
+      state.pendingRequests = { approvals: [], userInputs: [] };
       announce([{ id: requestId, status }]);
 
       const threadDraftWrites = [
@@ -894,7 +913,7 @@ describe("mobile task permissions", () => {
     },
   );
 
-  it("sends the tapped option even when Submit runs before the card renders again", async () => {
+  it("keeps the tick and locks Submit from a rapid tap until the request leaves", async () => {
     const {
       card,
       tap,
@@ -913,10 +932,31 @@ describe("mobile task permissions", () => {
       disabled: false,
     });
     await submitted;
+    const answers = { language: "TypeScript" };
     expect(state.answer).toHaveBeenCalledWith({
       environmentId: "secondary",
-      input: { threadId: "thread", requestId, answers: { language: "TypeScript" } },
+      input: { threadId: "thread", requestId, answers },
     });
+    const accepted = useSelectedThreadRequests();
+    expect(accepted.activePendingUserInputAnswers).toEqual(answers);
+    expect(submitAction(accepted)).toMatchObject({ label: "Submit answer", isSkip: false });
+    expect(accepted.respondingUserInputId).toBe(requestId);
+    expect(tap()).toBe(false);
+    accepted.onChangeUserInputCustomAnswer(requestId, state.question.id, "changed");
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual(answers);
+    await card.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 1000 });
+    await accepted.onSubmitUserInput();
+    await accepted.onDismissUserInput();
+    expect(state.answer).toHaveBeenCalledOnce();
+    expect(state.dismiss).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+
+    resolveQuestion(requestId, answers);
+    expect(useSelectedThreadRequests().activePendingUserInput).toBeNull();
+    const next = optionalCard(requestId);
+    expect(next.card.activePendingUserInputAnswers).toEqual({});
+    expect(next.card.respondingUserInputId).toBeNull();
+    expect(next.tap()).toBe(true);
   });
 
   it.each(["failure", "rejection"])(
@@ -935,6 +975,7 @@ describe("mobile task permissions", () => {
       expect((await attempt)?._tag).toBe("Failure");
       expect(Alert.alert).toHaveBeenCalledExactlyOnceWith("Could not send the answer", "offline");
       const retained = useSelectedThreadRequests();
+      expect(retained.respondingUserInputId).toBeNull();
       expect(retained.activePendingUserInputDrafts.language).toMatchObject({
         selectedOptionValues: ["TypeScript"],
       });
@@ -954,7 +995,9 @@ describe("mobile task permissions", () => {
         [{ sentBy: "option", optionTaps: 1, choiceSet: true, elapsedMs: 900, optionCount: 1 }],
         [{ sentBy: "submit", optionTaps: 1, choiceSet: true, elapsedMs: 2100, optionCount: 1 }],
       ]);
-      expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({});
+      expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+        language: "TypeScript",
+      });
     },
   );
 
@@ -987,6 +1030,7 @@ describe("mobile task permissions", () => {
     expect(state.dismiss).toHaveBeenCalledOnce();
     expect((await attempt)?._tag).toBe("Failure");
     expect(Alert.alert).toHaveBeenCalledExactlyOnceWith("The request failed.", "Dismissal refused");
+    expect(useSelectedThreadRequests().respondingUserInputId).toBeNull();
     expect((await card.onDismissUserInput())?._tag).toBe("Success");
     expect(Alert.alert).toHaveBeenCalledOnce();
   });
@@ -1047,6 +1091,8 @@ describe("mobile task permissions", () => {
     });
     expect(tap()).toBe(true);
     await send();
+    resolveQuestion(request.requestId, { choice: "Send it" });
+    state.pendingRequests = { approvals: [], userInputs: [request] };
     expect(tap()).toBe(true);
     await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 100 });
     const command = {
@@ -1077,12 +1123,18 @@ describe("mobile task permissions", () => {
 
   it("sends an empty answer only for an explicit Skip", async () => {
     using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
-    const { card } = optionalCard("skip");
+    const { card, request, tap } = optionalCard("skip");
     await card.onSubmitUserInput({ optionTaps: 0, elapsedMs: 100 });
     expect(state.answer).not.toHaveBeenCalled();
     expect(telemetry).not.toHaveBeenCalled();
     await card.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 600 });
     expect(state.answer.mock.calls[0]![0].input.answers).toEqual({});
+    const accepted = useSelectedThreadRequests();
+    expect(accepted.respondingUserInputId).toBe(request.requestId);
+    expect(tap()).toBe(false);
+    await accepted.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 700 });
+    expect(state.answer).toHaveBeenCalledOnce();
+    expect(Alert.alert).not.toHaveBeenCalled();
     expect(telemetry).toHaveBeenCalledExactlyOnceWith({
       sentBy: "skip",
       optionTaps: 0,
@@ -1101,6 +1153,11 @@ describe("mobile task permissions", () => {
     expect(state.answer).not.toHaveBeenCalled();
     await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 200 });
     expect(state.answer.mock.calls[0]![0].input.answers).toEqual({ language: "custom" });
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+      language: "custom",
+    });
+    resolveQuestion(request.requestId, { language: "custom" });
+    expect(state.draft.text).toBe("Keep my draft");
     expect(telemetry).toHaveBeenCalledExactlyOnceWith({
       sentBy: "submit",
       optionTaps: 1,
@@ -1157,12 +1214,17 @@ describe("mobile task permissions", () => {
     await send();
     expect(state.answer).not.toHaveBeenCalled();
     expect(telemetry).not.toHaveBeenCalled();
-    appAtomRegistry.set(composerDraftsAtom, {});
+    state.questionDrafts = { [key]: { text: "", attachments: [image] } };
+    appAtomRegistry.set(composerAttachmentUploadsAtom, { "secondary:image": { status: "ready" } });
     expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
       language: "TypeScript",
     });
     await card.onSubmitUserInput();
     expect(state.answer).toHaveBeenCalledTimes(1);
+    expect(state.clearDraft).not.toHaveBeenCalled();
+    resolveQuestion(request.requestId, { language: "TypeScript" });
+    expect(state.clearDraft).toHaveBeenCalledExactlyOnceWith(key);
+    expect(state.appendAttachments).not.toHaveBeenCalled();
   });
 
   it("keeps answer drafts editable after revocation while blocking their submission", async () => {

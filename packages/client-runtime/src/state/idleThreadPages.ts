@@ -141,8 +141,11 @@ export function startIdleThreadPageSaver(input: {
       for (const ref of pagesWorthSaving(finished, newest, nowMs)) input.save(ref);
     }, waitMs);
   };
-  const update = (threads: ReadonlyArray<EnvironmentThreadShell>) => {
-    rows = threads;
+  const update = (listed: ReadonlyArray<EnvironmentThreadShell>) => {
+    // Streaming updates one row at a time, and a row that kept its object is already in `seen`.
+    const threads = listed.filter((thread, index) => thread !== rows[index]);
+    rows = listed;
+    if (threads.length === 0) return;
     const result = threadsThatWentIdle(seen, threads, new Date().toISOString());
     seen = result.seen;
     if (saves === undefined) {

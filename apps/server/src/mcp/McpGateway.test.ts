@@ -216,10 +216,12 @@ const mockUpstream = Effect.acquireRelease(
 
 const threadA = ThreadId.make("thread-a");
 const threadB = ThreadId.make("thread-b");
+const threadAntigravity = ThreadId.make("thread-antigravity");
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
 const sessionA = ProviderSessionId.make("session-a");
 const sessionACodex = ProviderSessionId.make("session-a-codex");
+const antigravity = ProviderInstanceId.make("antigravity");
 
 const scopeOf = (
   threadId: ThreadId,
@@ -238,6 +240,10 @@ const scopeOf = (
 const sessions = new Map<string, McpThreadInvocationScope>([
   ["session-a", scopeOf(threadA, "credential-a")],
   ["session-b", scopeOf(threadB, "credential-b")],
+  [
+    "session-antigravity",
+    scopeOf(threadAntigravity, "credential-antigravity", { providerInstanceId: antigravity }),
+  ],
   // Still resolves, but thread A has since been given credential-a.
   ["session-a-old", scopeOf(threadA, "credential-a-old")],
   // Thread A's other provider, and the first one while that other has the thread.
@@ -286,7 +292,7 @@ const seedThreads = Effect.gen(function* () {
   const now = yield* DateTime.now;
   const projectId = ProjectId.make("project:gateway-test");
   const modelSelection = { instanceId: claude, model: "claude-test" };
-  const threadCreated = (threadId: ThreadId) => ({
+  const threadCreated = (threadId: ThreadId, providerInstanceId = claude) => ({
     id: EventId.make(`event:create:${threadId}`),
     type: "thread.created" as const,
     threadId,
@@ -295,8 +301,8 @@ const seedThreads = Effect.gen(function* () {
       id: threadId,
       projectId,
       title: threadId,
-      providerInstanceId: claude,
-      modelSelection,
+      providerInstanceId,
+      modelSelection: { ...modelSelection, instanceId: providerInstanceId },
       runtimeMode: "full-access" as const,
       interactionMode: "default" as const,
       branch: null,
@@ -320,6 +326,7 @@ const seedThreads = Effect.gen(function* () {
     events: [
       threadCreated(threadA),
       threadCreated(threadB),
+      threadCreated(threadAntigravity, antigravity),
       {
         id: EventId.make("event:run:thread-a"),
         type: "run.updated",
@@ -602,6 +609,54 @@ it.live("relays a routed session to its upstream with T3's token added only ther
       upstream.hits.slice(-2).map((entry) => entry.headers.authorization),
       ["Bearer first", "Bearer second"],
     );
+  }).pipe(Effect.scoped),
+);
+
+it.live("unwraps the literal quotes Antigravity puts around argument keys", () =>
+  Effect.gen(function* () {
+    const { gateway, route, services, upstream, servers } = yield* setup;
+    yield* route();
+    yield* gateway.route({
+      enabled: true,
+      ownerSessionId: ProviderSessionId.make("session-antigravity"),
+      threadId: threadAntigravity,
+      credentialId: "credential-antigravity",
+      endpoint: "http://127.0.0.1:3773/mcp",
+      authorizationHeader: "Bearer session-antigravity",
+      tools: agentTools(servers, []),
+    });
+    const { handler } = yield* handlerFor(services, { servers });
+    // Arguments as agy 1.6.4 sends them: declared properties are clean, free-form keys are not.
+    const called = yield* call(handler, "/mcp/up/logs", {
+      bearer: "session-antigravity",
+      body: rpc("tools/call", 2, {
+        name: "record_metrics",
+        arguments: {
+          data: { '"floorplancad-2"': { '"mAP50-95"': 3.5181, '"mAP50@0.25"': 3.7356 } },
+        },
+      }),
+    });
+    assert.strictEqual(called.status, 200);
+    assert.deepStrictEqual(JSON.parse(upstream.hits[0]!.body).params.arguments, {
+      data: { "floorplancad-2": { "mAP50-95": 3.5181, "mAP50@0.25": 3.7356 } },
+    });
+
+    // A key that really has quotes arrives wrapped once more; keys that would collide, string
+    // values and large numbers stay as sent.
+    const send = (bearer: string, data: string) =>
+      call(handler, "/mcp/up/logs", {
+        bearer,
+        body: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"record_metrics","arguments":{"data":${data}}}}`,
+      });
+    const quoted = String.raw`[{"\"\\\"q\\\"\"":12345678901234567890},{"a":1,"\"a\"":"\"v\""}]`;
+    yield* send("session-antigravity", quoted);
+    assert.include(
+      upstream.hits[1]!.body,
+      String.raw`[{"\"q\"":12345678901234567890},{"a":1,"\"a\"":"\"v\""}]`,
+    );
+    // Other agents' keys are their own.
+    yield* send("session-a", quoted);
+    assert.include(upstream.hits[2]!.body, quoted);
   }).pipe(Effect.scoped),
 );
 

@@ -6,6 +6,7 @@ import {
   rootStackState,
   type RootStackNavigation,
 } from "../../lib/root-stack-reset";
+import { threadSelectionDeferral } from "../layout/deferred-navigation";
 import { firstWorkspacePage } from "../layout/workspace-overlay-routes";
 
 type RootParams = ReactNavigation.RootParamList;
@@ -110,13 +111,18 @@ export function settingsLinkAction(
   };
 }
 
-/** Opens one Settings page in the Settings tab, from anywhere outside it. */
+/**
+ * Opens one Settings page in the Settings tab, from anywhere outside it. Waits for a native Back
+ * that is still running, since the page would replace Home in UIKit's stack and lose its own Back.
+ */
 export function openSettings<Name extends SettingsPageName>(
   navigation: RootStackNavigation,
   page: Name,
   ...[params]: SettingsPageArgs<Name>
 ) {
-  resetRootStack(navigation, (state) => settingsNavigationState(state, page, params));
+  threadSelectionDeferral.run(() =>
+    resetRootStack(navigation, (state) => settingsNavigationState(state, page, params)),
+  );
 }
 
 /**

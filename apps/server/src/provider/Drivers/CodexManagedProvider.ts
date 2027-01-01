@@ -11,6 +11,8 @@ import {
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -32,8 +34,10 @@ import {
   enabledSkillNames,
 } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
+  type CodexAppServerProviderSnapshot,
   checkCodexProviderStatus,
   makePendingCodexProvider,
+  probeCodexAppServerProvider,
   probeCodexSkillsForCwd,
 } from "../CodexProvider.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
@@ -42,7 +46,7 @@ import {
   type ProviderDriverCreateInput,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
-import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
+import { codexContinuationIdentity, codexSharedConfigChanges } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import * as HttpClient from "effect/http/HttpClient";
 const DRIVER = ProviderDriverKind.make("codex");
@@ -167,6 +171,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       }),
     ),
   );
+  const sharedHomeReady = yield* Deferred.make<void>();
   const check = Effect.gen(function* () {
     const base = yield* pending;
     if (!enabled) return base;
@@ -227,9 +232,18 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     return yield* runtime.auth.controller.withAccess!(runtime.resolve).pipe(
       Effect.flatMap((effective) =>
         Effect.gen(function* () {
+          yield* Deferred.succeed(sharedHomeReady, undefined);
+          let configuredEffort: string | undefined;
           const draft = yield* checkCodexProviderStatus(
             effective.config,
-            undefined,
+            (probeInput) =>
+              probeCodexAppServerProvider(probeInput).pipe(
+                Effect.tap((probed: CodexAppServerProviderSnapshot) =>
+                  Effect.sync(() => {
+                    configuredEffort = probed.reasoningEffort;
+                  }),
+                ),
+              ),
             effective.environment,
             managedAuth,
           ).pipe(Effect.provideService(Scope.Scope, providerScope));
@@ -245,9 +259,11 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               operation: "models",
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
-          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
-          );
+          const models = yield* chatGptModels(
+            credentials.accessToken,
+            draft.models,
+            configuredEffort,
+          ).pipe(Effect.provideService(HttpClient.HttpClient, http));
           return { ...draft, models };
         }),
       ),
@@ -338,6 +354,16 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     Stream.filter((state) => ["idle", "succeeded", "failed", "cancelled"].includes(state.phase)),
     // Sign-out interrupts in-flight probes; keep listening for its subsequent idle refresh.
     Stream.runForEach(() => snapshot.refresh.pipe(Effect.ignoreCause({ log: true }))),
+    Effect.forkScoped,
+  );
+  // The first signed-in check creates the shared home; each later check links a new shared config.
+  yield* Deferred.await(sharedHomeReady).pipe(
+    Effect.andThen(
+      codexSharedConfigChanges(runtime.homeLayout).pipe(
+        Stream.debounce(Duration.millis(250)),
+        Stream.runForEach(() => snapshot.refresh.pipe(Effect.ignoreCause({ log: true }))),
+      ),
+    ),
     Effect.forkScoped,
   );
   // An update lookup or a finished update changes what is offered or installed.

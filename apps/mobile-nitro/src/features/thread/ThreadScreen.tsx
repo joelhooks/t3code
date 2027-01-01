@@ -72,6 +72,7 @@ import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import { isProviderNativeSubagentThread, isQuietMessage } from "@t3tools/contracts/orchestrationV2";
+import { markdownWithCodexArtifactTemplateNames } from "@t3tools/shared/codexArtifactTemplatesMarkdown";
 import { imageMimeType } from "@t3tools/shared/image";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -134,6 +135,7 @@ import {
   environmentThreadShells,
   projectAtomOrNone,
   threadEnvironment,
+  threadSendsInFlightAtom,
   threadStateAtom,
   unconfirmedEnvironmentAtom,
   visitThread,
@@ -1624,6 +1626,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const loadError =
     projection === null && threadError !== null ? threadErrorText(threadError, m) : null;
   const toolCallVisibility = useAtomValue(preferencesAtom, (p) => p.toolCallVisibility);
+  const foldBackgroundUpdates = useAtomValue(preferencesAtom, (p) => p.foldBackgroundUpdates);
   const openAtLastUserMessage = useAtomValue(
     preferencesAtom,
     (p) => p.openThreadsAtLastUserMessage,
@@ -1633,7 +1636,6 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     () => guestShare?.messages.filter((message) => message.status === "pending") ?? [],
     [guestShare],
   );
-  const mergeBackPending = hasPendingMergeBack(threadId, projection?.contextTransfers);
   const lifecycle = useThreadLifecycle(threadRef);
   const [feedCache] = useState(() => acquireThreadFeedCache(threadRef));
   const [foldExpansionState, setFoldExpansionState] = useState(INITIAL_RUN_FOLD_EXPANSION_STATE);
@@ -1706,6 +1708,14 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   );
 
   const pendingMessage = useAtomValue(threadPendingMessageAtom(scopedThreadKey(threadRef)));
+  const queuedCount = useAtomValue(environmentThreadDetails.queuedCountAtom(threadRef));
+  // A message on its way is already taking the merged context along.
+  const sendsInFlight = useAtomValue(threadSendsInFlightAtom(scopedThreadKey(threadRef)));
+  const mergeBackPending =
+    queuedCount === 0 &&
+    pendingMessage === null &&
+    sendsInFlight === 0 &&
+    hasPendingMergeBack(threadId, projection?.contextTransfers);
   const outboxEntry = useMemo(
     () => (pendingMessage === null ? null : pendingMessageEntry(pendingMessage)),
     [pendingMessage],
@@ -1804,6 +1814,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       feedCache,
       {
         toolCallVisibility,
+        foldBackgroundUpdates,
         revealedMessageId,
         windowsHost,
         cutOffRun: cutOffRun(hasMoreHistory ? items[0]?.item : undefined, projection?.runs ?? []),
@@ -1963,7 +1974,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       setOpenAnchorKey(lastUserMessage.key);
     }
     if (jumpId !== null) {
-      const step = threadMessageJumpStep({ sourceId: jumpId, feed, presented, latestRun });
+      const step = threadMessageJumpStep({
+        sourceId: jumpId,
+        feed,
+        presented,
+        latestRun,
+        display: { toolCallVisibility, foldBackgroundUpdates, hasSubagents },
+      });
       if (step._tag === "show") {
         const { id: key } = step.entry;
         setOpenAnchorKey(null);
@@ -2034,7 +2051,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           nextEntries.set(entry.id, text);
           prewarmed += 1;
           if (previousEntries?.get(entry.id) !== text) {
-            prewarmMarkdown(text, theme, m, {
+            prewarmMarkdown(markdownWithCodexArtifactTemplateNames(text, m), theme, m, {
               splitImages: true,
               width: embedWidth,
               windowsDrivePaths,
@@ -2161,6 +2178,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     threadKey,
     threadRef,
     toolCallVisibility,
+    foldBackgroundUpdates,
     windowsDrivePaths,
     windowsHost,
     worktreeSetupProps,

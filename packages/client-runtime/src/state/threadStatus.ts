@@ -1,7 +1,11 @@
 import { msg } from "gt-i18n";
 
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
-import { hasUnseenRunFailure, hasUnseenUnattendedFailure } from "./threadSettled.ts";
+import {
+  hasUnseenPermissionDenial,
+  hasUnseenRunFailure,
+  hasUnseenUnattendedFailure,
+} from "./threadSettled.ts";
 
 /** Replaces "Working" and "Thinking" while the agent sleeps and until `time` has passed. */
 export const asleepUntilLabel = (time: string) => msg`Asleep until ${{ time }}`;
@@ -45,7 +49,8 @@ export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRu
 
 export type ThreadListRowStatusInput = ThreadListStatusInput &
   ThreadUnseenCompletionInput &
-  Pick<EnvironmentThreadShell, "unattendedFailure">;
+  Pick<EnvironmentThreadShell, "unattendedFailure"> &
+  Parameters<typeof hasUnseenPermissionDenial>[0];
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
   // A scheduled check that said nothing has no result to mark Done, but the one before it may.
@@ -141,6 +146,8 @@ export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): Th
   const status = resolveThreadListStatus(thread);
   // Agents' mail that went on by itself must not hide the failure before it.
   if (YIELDS_TO_FAILURE.has(status) && hasUnseenUnattendedFailure(thread)) return "failed";
+  // To everything but the row, a run that ended on blocked tool calls is a finished one.
+  if (status === "ready" && hasUnseenPermissionDenial(thread)) return "action";
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
   return hasUnseenRunFailure(thread) ? status : "ready";

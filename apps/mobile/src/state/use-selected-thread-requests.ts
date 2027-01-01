@@ -26,7 +26,7 @@ import {
   composerAttachmentsStillUploading,
 } from "./composer-attachment-uploads";
 import { useAtomValue } from "@effect/atom-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { recordQuestionAnswer } from "@t3tools/client-runtime/cartridges";
@@ -75,6 +75,12 @@ const userInputDraftsByRequestKeyAtom = Atom.make<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
 
+// An accepted response can precede the projection that removes its card.
+const respondingUserInputsAtom = Atom.make<Record<string, true>>({}).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:responding-user-inputs"),
+);
+
 // Writes start from the suggested answer the user was looking at.
 function seededDraft(
   drafts: Record<string, PendingUserInputDraftAnswer> | undefined,
@@ -120,21 +126,16 @@ function setUserInputDraftCustomAnswer(
   });
 }
 
-/** Drops a thread's answer and attachment drafts for every request outside `pendingRequestIds`. */
 function pruneResolvedRequestDrafts(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   pendingRequestIds: ReadonlyArray<RuntimeRequestId>,
-  unansweredRequestIds: ReadonlyArray<RuntimeRequestId> = [],
+  unansweredRequestIds: ReadonlyArray<RuntimeRequestId>,
 ): void {
-  const drafts = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
-  const prunedDrafts = pruneResolvedUserInputDrafts(
-    drafts,
-    environmentId,
-    threadId,
-    pendingRequestIds,
-  );
-  if (prunedDrafts !== drafts) appAtomRegistry.set(userInputDraftsByRequestKeyAtom, prunedDrafts);
+  const prune = <T>(entries: Record<string, T>) =>
+    pruneResolvedUserInputDrafts(entries, environmentId, threadId, pendingRequestIds);
+  appAtomRegistry.update(userInputDraftsByRequestKeyAtom, prune);
+  appAtomRegistry.update(respondingUserInputsAtom, prune);
 
   const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
   const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
@@ -201,29 +202,6 @@ onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unanswer
   pruneResolvedRequestDrafts(environmentId, threadId, pendingRequestIds, unansweredRequestIds);
 });
 
-/**
- * Drops `answeredRequestId`'s drafts as soon as the server accepts the
- * response, before the projection push that resolves it lands.
- */
-function collectAnsweredRequestDrafts(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  answeredRequestId: RuntimeRequestId,
-) {
-  const current = appAtomRegistry.get(
-    environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
-  );
-  // Missing detail is not resolution.
-  if (current === null) return;
-  pruneResolvedRequestDrafts(
-    environmentId,
-    threadId,
-    [...current.approvals, ...current.userInputs]
-      .map((request) => request.requestId)
-      .filter((requestId) => requestId !== answeredRequestId),
-  );
-}
-
 export interface QuestionSubmission {
   readonly optionTaps: number;
   readonly elapsedMs: number;
@@ -248,9 +226,8 @@ export function useSelectedThreadRequests() {
   const { selectedThread: selectedThreadShell } = useThreadSelection();
   const pendingRequests = useSelectedThreadPendingRequests();
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
-  const userInputResponsesInFlight = useRef(new Set<string>());
+  const respondingUserInputs = useAtomValue(respondingUserInputsAtom);
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
-  const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
   const activePendingApproval = activePendingApprovals[0] ?? null;
@@ -325,20 +302,34 @@ export function useSelectedThreadRequests() {
     ? buildPendingUserInputAnswers(activePendingUserInput.questions, activePendingUserInputDrafts)
     : null;
 
+  const readEditableUserInput = () => {
+    if (
+      !selectedThreadShell ||
+      !activeRequestKey ||
+      appAtomRegistry.get(respondingUserInputsAtom)[activeRequestKey]
+    )
+      return;
+    const { environmentId, id: threadId } = selectedThreadShell;
+    const request = appAtomRegistry.get(
+      environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
+    )?.userInputs[0];
+    if (request?.requestId !== activePendingUserInput?.requestId) return;
+    return request;
+  };
+
   const onSelectUserInputOption = (
     requestId: RuntimeRequestId,
     question: ThreadUserInputQuestion,
     value: string,
   ) => {
-    if (!selectedThreadShell || requestId !== activePendingUserInput?.requestId) {
+    if (
+      !selectedThreadShell ||
+      !activeRequestKey ||
+      requestId !== readEditableUserInput()?.requestId
+    ) {
       return false;
     }
 
-    const requestKey = userInputDraftKey(
-      selectedThreadShell.environmentId,
-      selectedThreadShell.id,
-      requestId,
-    );
     // The option replaces the custom answer, which can be attachments alone. Left on the
     // question they would be sent with the option, so they move to the thread's own draft,
     // and the option is not taken while they cannot: still being prepared, or no room.
@@ -364,7 +355,7 @@ export function useSelectedThreadRequests() {
       }
     }
     // The typed text is the user's own words: keep it in the thread's draft, not nowhere.
-    const { displaced, selected } = setUserInputDraftOption(requestKey, question, value);
+    const { displaced, selected } = setUserInputDraftOption(activeRequestKey, question, value);
     if (displaced) {
       const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
       setComposerDraftText(
@@ -380,19 +371,10 @@ export function useSelectedThreadRequests() {
     questionId: string,
     customAnswer: string,
   ) => {
-    const question = activePendingUserInputs
-      .find((request) => request.requestId === requestId)
-      ?.questions.find((entry) => entry.id === questionId);
-    if (!selectedThreadShell || !question) {
-      return;
-    }
-
-    const requestKey = userInputDraftKey(
-      selectedThreadShell.environmentId,
-      selectedThreadShell.id,
-      requestId,
-    );
-    setUserInputDraftCustomAnswer(requestKey, question, customAnswer);
+    const request = readEditableUserInput();
+    if (!activeRequestKey || request?.requestId !== requestId) return;
+    const question = request.questions.find((entry) => entry.id === questionId);
+    if (question) setUserInputDraftCustomAnswer(activeRequestKey, question, customAnswer);
   };
 
   const onRespondToApproval = async (
@@ -431,20 +413,19 @@ export function useSelectedThreadRequests() {
     failureTitle: string,
     execute: () => Promise<AtomCommandResult<A, E>>,
   ) => {
-    if (
-      !activePendingUserInput ||
-      !activeRequestKey ||
-      userInputResponsesInFlight.current.has(activeRequestKey)
-    )
-      return;
-    const { requestId } = activePendingUserInput;
-    userInputResponsesInFlight.current.add(activeRequestKey);
-    setRespondingUserInputId(requestId);
+    if (!activeRequestKey) return;
+    appAtomRegistry.update(respondingUserInputsAtom, (current) => ({
+      ...current,
+      [activeRequestKey]: true as const,
+    }));
     const attempt = await settlePromise(execute);
-    userInputResponsesInFlight.current.delete(activeRequestKey);
-    setRespondingUserInputId((current) => (current === requestId ? null : current));
     const result = attempt._tag === "Success" ? attempt.value : attempt;
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    if (result._tag === "Success") return result;
+
+    const remaining = { ...appAtomRegistry.get(respondingUserInputsAtom) };
+    delete remaining[activeRequestKey];
+    appAtomRegistry.set(respondingUserInputsAtom, remaining);
+    if (!isAtomCommandInterrupted(result)) {
       Dialog.alert(
         m(failureTitle),
         errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
@@ -464,14 +445,8 @@ export function useSelectedThreadRequests() {
     }
 
     const { environmentId, id: threadId } = selectedThreadShell;
-    const request = appAtomRegistry.get(
-      environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
-    )?.userInputs[0];
-    if (
-      request?.requestId !== activePendingUserInput.requestId ||
-      request.responseCapability === "not_resumable"
-    )
-      return;
+    const request = readEditableUserInput();
+    if (!request || request.responseCapability === "not_resumable") return;
     // A press can update the draft before React commits a new submit handler.
     const drafts: Record<string, PendingUserInputDraftAnswer> = seedUserInputDraftAnswers(
       request.questions,
@@ -553,7 +528,7 @@ export function useSelectedThreadRequests() {
     if (isSkip && (request.dismissible || !submission?.skip)) return;
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
-    const result = await runUserInputCommand(msg("Could not send the answer"), () => {
+    return runUserInputCommand(msg("Could not send the answer"), () => {
       // Count dispatches, including failed attempts and manual retries. Never include answer content.
       recordQuestionAnswer({
         sentBy: expectedOption !== undefined ? "option" : isSkip ? "skip" : "submit",
@@ -582,16 +557,13 @@ export function useSelectedThreadRequests() {
         },
       });
     });
-    if (result?._tag === "Success") {
-      collectAnsweredRequestDrafts(environmentId, threadId, request.requestId);
-    }
-    return result;
   };
 
   const onDismissUserInput = async () => {
+    const request = readEditableUserInput();
     if (
       !selectedThreadShell ||
-      !activePendingUserInput ||
+      !request ||
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
@@ -602,7 +574,7 @@ export function useSelectedThreadRequests() {
         environmentId: selectedThreadShell.environmentId,
         input: {
           threadId: selectedThreadShell.id,
-          requestId: activePendingUserInput.requestId,
+          requestId: request.requestId,
         },
       }),
     );
@@ -615,7 +587,10 @@ export function useSelectedThreadRequests() {
     activePendingUserInputDrafts,
     activePendingUserInputAnswers,
     respondingApprovalId,
-    respondingUserInputId,
+    respondingUserInputId:
+      activePendingUserInput && activeRequestKey && respondingUserInputs[activeRequestKey]
+        ? activePendingUserInput.requestId
+        : null,
     onRespondToApproval,
     onSelectUserInputOption,
     onChangeUserInputCustomAnswer,

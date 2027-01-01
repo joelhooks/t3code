@@ -423,7 +423,6 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   function armAutoscroll() {
     // Geometry can also leave an offset out of range with a neutral finger.
     if (frame.current !== null || nextScrollOffset(1) === geometry.current.offset) return;
-    // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
     lastFrameTime.current = performance.now();
     frame.current = requestAnimationFrame(tick);
   }
@@ -431,7 +430,6 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     frame.current = null;
     const current = drag.current;
     if (!current) return;
-    // oxlint-disable-next-line react/purity -- runs in an animation frame (oxc#27309)
     const timestamp = performance.now();
     const dt = Math.min(timestamp - lastFrameTime.current, 32);
     lastFrameTime.current = timestamp;

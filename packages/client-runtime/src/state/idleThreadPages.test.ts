@@ -10,6 +10,7 @@ import {
   threadsThatWentIdle,
 } from "./idleThreadPages.ts";
 import { setPollingPaused } from "./polling.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const now = "2026-06-01T01:00:00.000Z";
@@ -250,5 +251,34 @@ describe("startIdleThreadPageSaver on a phone", () => {
     const { rows, saved } = setup(names);
     rows(names.map((name) => thread(name, "idle")));
     expect(saved).toHaveLength(8);
+  });
+});
+
+describe("startIdleThreadPageSaver", () => {
+  it("saves each finished thread once while rows keep their object, move and leave the list", () => {
+    const row = (...args: Parameters<typeof thread>) =>
+      thread(...args) as unknown as EnvironmentThreadShell;
+    const registry = AtomRegistry.make();
+    const [a, b, c] = [row("a", "working"), row("b", "working"), row("c", "idle")];
+    const threadsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([a, b, c]);
+    const saved: string[] = [];
+    const stop = startIdleThreadPageSaver({
+      registry,
+      threadsAtom,
+      save: (ref) => saved.push(ref.threadId),
+    });
+
+    const finishedB = row("b", "idle");
+    registry.set(threadsAtom, [a, finishedB, c]);
+    expect(saved).toEqual(["b"]);
+
+    registry.set(threadsAtom, [finishedB, c]);
+    registry.set(threadsAtom, [c, finishedB]);
+    expect(saved).toEqual(["b"]);
+
+    registry.set(threadsAtom, [c, finishedB, row("a", "idle")]);
+    expect(saved).toEqual(["b", "a"]);
+    stop();
+    registry.dispose();
   });
 });
