@@ -452,6 +452,55 @@ interface PromptBaseline {
 // Where each check's prompt started, so a prompt-steer can read the whole turn.
 const promptBaselines = new WeakMap<PromptOutcomeCheck, PromptBaseline>();
 
+/** The same file as before the prompt, or one this prompt created, still unlinked. */
+const sameSessionLog = Effect.fnUntraced(function* ({
+  root,
+  sessionId,
+  identity,
+}: Pick<PromptBaseline, "root" | "sessionId" | "identity">) {
+  const after = yield* Effect.tryPromise({
+    try: () => antigravityManagedPath(root, [...conversationSegments, `${sessionId}.db`], "file"),
+    catch: sessionLogError,
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  return after !== undefined &&
+    (identity === undefined || (after.info.dev === identity.dev && after.info.ino === identity.ino))
+    ? after.path
+    : undefined;
+});
+
+/**
+ * agy logs a steer as user input only when it takes it, which can be long after the prompt was
+ * sent, and the model has read it once a later planner step is done.
+ */
+export function antigravitySteerWasRead(check: PromptOutcomeCheck, text: string) {
+  const baseline = promptBaselines.get(check);
+  if (baseline === undefined) return undefined;
+  return sameSessionLog(baseline).pipe(
+    Effect.flatMap((file) =>
+      file === undefined
+        ? Effect.succeed(false)
+        : readSteps(file, async (query) => {
+            const [read] = await query(
+              `SELECT 1 FROM steps AS input JOIN steps AS reply ON reply.idx > input.idx
+               WHERE input.idx > ? AND input.step_type = ? AND instr(input.step_payload, CAST(? AS BLOB)) > 0
+                 AND reply.step_type = ? AND reply.status = ? LIMIT 1`,
+              [
+                baseline.startIndex,
+                USER_INPUT_STEP_TYPE,
+                text,
+                PLANNER_RESPONSE_STEP_TYPE,
+                DONE_STEP_STATUS,
+              ],
+            );
+            return read !== undefined;
+          }),
+    ),
+    Effect.map((read) => read === true),
+    Effect.orElseSucceed(() => false),
+    Effect.withSpan("AntigravityTurnOutcome.steerWasRead"),
+  );
+}
+
 /**
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
  * session log ends that turn with an error step, so the check reads only steps the
@@ -526,28 +575,21 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     result: EffectAcpSchema.PromptResponse,
     options?: { readonly retired?: boolean },
   ) {
-    // The same file as before the prompt, or one this prompt created, still unlinked.
-    const after = yield* Effect.tryPromise({
-      try: () => antigravityManagedPath(before.root, segments, "file"),
-      catch: sessionLogError,
-    }).pipe(Effect.orElseSucceed(() => undefined));
-    const sameFile =
-      after !== undefined &&
-      (before.identity === undefined ||
-        (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
-    if (!sameFile && (before.identity !== undefined || after !== undefined))
+    const file = yield* sameSessionLog({ ...before, sessionId });
+    if (file === undefined && before.identity !== undefined)
       yield* unread("its session log is another file than before the prompt");
-    const step = sameFile
-      ? yield* readSteps(
-          after.path,
-          lastStepAfter(startIndex, turnStartIndex, turnStart !== undefined),
-        ).pipe(
-          Effect.tapError(({ cause }) =>
-            unread("its session log could not be read after the answer", cause),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        )
-      : undefined;
+    const step =
+      file !== undefined
+        ? yield* readSteps(
+            file,
+            lastStepAfter(startIndex, turnStartIndex, turnStart !== undefined),
+          ).pipe(
+            Effect.tapError(({ cause }) =>
+              unread("its session log could not be read after the answer", cause),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
     // A retired prompt's check runs long after the error, so a relative delay has no anchor.
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;

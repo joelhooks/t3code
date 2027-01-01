@@ -185,6 +185,7 @@ import {
   CHAT_CONTENT_MAX_WIDTH,
   type LayoutVariant,
 } from "../../lib/layout";
+import { isQueuedMessageDispatching } from "../../state/use-thread-outbox";
 import { sendHeldMessageNow } from "../../state/threadOutboxDelivery";
 import {
   editPendingThreadMessage,
@@ -1799,6 +1800,9 @@ function ThreadDetailBody(
       void handleEditPendingMessage(message);
       return;
     }
+    const alertSending = () =>
+      Dialog.alert(gt`Could not remove message`, gt`The task is being sent.`);
+    if (isQueuedMessageDispatching(message.messageId)) return alertSending();
     const scope = threadScope.current.signal;
     Dialog.confirm({
       title: gt`Remove pending message?`,
@@ -1808,8 +1812,9 @@ function ThreadDetailBody(
       onConfirm: () => {
         void removeHeldThreadMessage(message)
           .then((removed) => {
-            if (removed && !scope.aborted && props.creationState?.kind === "held")
-              props.creationState.onRemoveTask();
+            if (scope.aborted) return;
+            if (!removed && isQueuedMessageDispatching(message.messageId)) return alertSending();
+            if (removed && props.creationState?.kind === "held") props.creationState.onRemoveTask();
           })
           .catch(() => Dialog.alert(gt`Could not remove message`, gt`Please try again.`));
       },

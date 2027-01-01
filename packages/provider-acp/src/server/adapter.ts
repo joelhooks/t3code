@@ -522,6 +522,15 @@ export interface AcpAdapterFlavor {
     /** Names the chat in the log. */
     threadId: ThreadId,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /**
+   * Whether the model answered with this steer in its context, by the agent's own record since
+   * `check` was made. ACP output cannot tell: a reply after a steer can predate reading it.
+   * `undefined` when there is no record to read.
+   */
+  readonly steerWasRead?: (
+    check: AcpPromptOutcomeCheck,
+    text: string,
+  ) => Effect.Effect<boolean> | undefined;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -2283,6 +2292,10 @@ interface ActiveAcpTurn {
    * when it wrote one; a tool-only step has none.
    */
   completedPreSteerStep: { readonly reply: ActiveTextSegment | null } | null;
+  /** Steers the server resends if unread, each with its read check until the read is reported. */
+  readonly launchNotices: Map<MessageId, Effect.Effect<boolean> | "read" | "reported">;
+  launchNoticeScan: Fiber.Fiber<void> | undefined;
+  rescanLaunchNotices: boolean;
 }
 
 const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
@@ -4870,15 +4883,84 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           status: "pending" | "completed" | "cancelled",
           atPromptStart = false,
         ) =>
-          emitProviderEvent({
-            type: "steer.updated",
-            driver,
-            threadId: context.input.threadId,
-            runId: context.input.runId,
-            messageId,
-            status,
-            ...(atPromptStart ? { atPromptStart: true } : {}),
-          });
+          context.launchNotices.has(messageId)
+            ? Effect.void
+            : emitProviderEvent({
+                type: "steer.updated",
+                driver,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                messageId,
+                status,
+                ...(atPromptStart ? { atPromptStart: true } : {}),
+              });
+
+        const hasOpenLaunchNotices = (context: ActiveAcpTurn) =>
+          context.launchNotices.values().some((check) => typeof check !== "string");
+
+        const readLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          for (const [messageId, wasRead] of context.launchNotices) {
+            // A later read can time out, or Stop can interrupt this scan before it reports.
+            if (typeof wasRead !== "string" && (yield* wasRead)) {
+              context.launchNotices.set(messageId, "read");
+            }
+          }
+        });
+
+        const reportReadLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          for (const [messageId, state] of context.launchNotices) {
+            if (state !== "read") continue;
+            yield* emitProviderEvent({
+              type: "steer.updated",
+              driver,
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              messageId,
+              status: "completed",
+            });
+            context.launchNotices.set(messageId, "reported");
+          }
+        });
+
+        const requestLaunchNoticeScan = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (!hasOpenLaunchNotices(context)) return;
+          if (context.launchNoticeScan !== undefined) {
+            context.rescanLaunchNotices = true;
+            return;
+          }
+          const generation = yield* Ref.get(runtimeCallbackGeneration);
+          context.launchNoticeScan = yield* Effect.gen(function* () {
+            do {
+              context.rescanLaunchNotices = false;
+              yield* readLaunchNotices(context);
+              const current = yield* runRuntimeCallbackAtGeneration(
+                generation,
+                Effect.suspend(() =>
+                  context.finalized ? Effect.void : reportReadLaunchNotices(context),
+                ),
+              );
+              if (Option.isNone(current) || context.finalized) return;
+            } while (context.rescanLaunchNotices && hasOpenLaunchNotices(context));
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                context.launchNoticeScan = undefined;
+              }),
+            ),
+            Effect.forkIn(sessionScope),
+          );
+        });
+
+        const settleLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (context.launchNotices.size === 0) return;
+          // Finalization may hold the callback permit the usage scan needs to report.
+          yield* Effect.gen(function* () {
+            if (context.launchNoticeScan !== undefined)
+              yield* Fiber.interrupt(context.launchNoticeScan);
+            yield* readLaunchNotices(context);
+          }).pipe(Effect.timeoutOption("2 seconds"));
+          yield* reportReadLaunchNotices(context);
+        });
 
         const emitPendingSteer = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -4939,9 +5021,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context: ActiveAcpTurn,
           notification: EffectAcpSchema.SessionNotification,
         ) {
+          const update = notification.update;
+          if (update.sessionUpdate === "usage_update" && context.launchNotices.size > 0) {
+            yield* requestLaunchNoticeScan(context);
+          }
           const boundary = context.steerBoundary;
           if (boundary === undefined) return;
-          const update = notification.update;
           const isKnownToolCall =
             (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
             context.tools.has(update.toolCallId);
@@ -11471,6 +11556,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           yield* mcpSessions.clearToolResults(context.input.threadId);
           yield* settlePendingPromptSteers(context, settledStatus);
+          yield* settleLaunchNotices(context);
           yield* closeTextStreams(context);
           if (settledStatus === "completed") yield* markClosingAssistantSegments(context);
           // Ingestion may stop at turn.terminal, before a delayed flush would run.
@@ -13259,6 +13345,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               steerBoundary: flavor.promptSteerBoundary?.(),
               pendingPromptSteers: [],
               completedPreSteerStep: null,
+              launchNotices: new Map(),
+              launchNoticeScan: undefined,
+              rescanLaunchNotices: false,
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
             let rehydratedCarryoverSubagents: ReadonlyArray<ActiveAcpSubagent> = [];
@@ -13762,9 +13851,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 generation,
                 Effect.gen(function* () {
                   if (context.finalized || context.interrupted) return false;
+                  const noticeWasRead =
+                    turnInput.requeuedIfUnread === true && checkPromptOutcome !== undefined
+                      ? flavor.steerWasRead?.(checkPromptOutcome, text)
+                      : undefined;
                   if (
                     trackSteer &&
-                    ((yield* Ref.get(pendingRuntimeRequests)).size > 0 || agentRequests.size > 0)
+                    ((yield* Ref.get(pendingRuntimeRequests)).size > 0 ||
+                      agentRequests.size > 0 ||
+                      (turnInput.requeuedIfUnread === true && noticeWasRead === undefined))
                   ) {
                     return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                       driver,
@@ -13827,6 +13922,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       // Output can still come from the step that was running when it was sent.
                       stepEnded: flavor.replyEndsWithUsageUpdate !== true,
                     });
+                  }
+                  if (noticeWasRead !== undefined) {
+                    context.launchNotices.set(turnInput.message.messageId, noticeWasRead);
                   }
                   if (trackSteer && context.steerBoundary !== undefined) {
                     const existingReply = lastAssistantReply(context);
@@ -14367,6 +14465,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }),
               }
             : {}),
+          reportsLaunchNoticeReads: steersWithPrompt && flavor.steerWasRead !== undefined,
           steerTurn: Effect.fn("AcpAdapter.steerTurn")(
             function* (turnInput) {
               if (steersWithPrompt) return yield* steerWithPrompt(turnInput);
