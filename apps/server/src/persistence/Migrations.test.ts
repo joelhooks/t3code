@@ -18,6 +18,7 @@ import {
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
+import { ensureForkSchema } from "./forkIndexes.ts";
 
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
@@ -102,6 +103,50 @@ describe("runMigrations", () => {
       );
       assert.deepStrictEqual(yield* history, migrationManifest);
       assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("preserves fork indexes and card answers when upgrading from 187 through 191", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 187 });
+      yield* ensureForkSchema();
+      yield* sql`
+        INSERT INTO orchestration_v2_html_card_offers
+          (attachment_id, thread_id, card_ref, actions_json, created_at)
+        VALUES ('attachment', 'thread', 'card', '["Accept"]', '2026-01-01T00:00:00Z')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_html_card_answers
+          (attachment_id, thread_id, card_ref, action_index, label, command_id, message_id, answered_at)
+        VALUES ('attachment', 'thread', 'card', 0, 'Accept', 'command', 'message', '2026-01-01T00:00:01Z')
+      `;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id > 187),
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      const quietIndexes = yield* sql`
+        SELECT name FROM sqlite_master WHERE type = 'index'
+          AND name IN ('orchestration_v2_quiet_context_idx', 'orchestration_v2_quiet_context_attempts_idx')
+      `;
+      assert.strictEqual(quietIndexes.length, 2);
+      const readAnswer = sql<{ readonly choice: string; readonly label: string }>`
+        SELECT json_extract(offers.actions_json, '$[' || answers.action_index || ']') AS choice,
+               answers.label
+        FROM orchestration_v2_html_card_offers AS offers
+          INDEXED BY orchestration_v2_html_card_offers_thread_idx
+        JOIN orchestration_v2_html_card_answers AS answers
+          INDEXED BY orchestration_v2_html_card_answers_thread_idx
+          USING (thread_id, attachment_id, card_ref)
+        WHERE offers.thread_id = 'thread'
+      `;
+      assert.deepStrictEqual(yield* readAnswer, [{ choice: "Accept", label: "Accept" }]);
+
+      yield* sql`DROP INDEX orchestration_v2_html_card_answers_thread_idx`;
+      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* readAnswer, [{ choice: "Accept", label: "Accept" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
