@@ -24,7 +24,16 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
 
+import {
+  expectReset,
+  failVerification,
+  mediaServer,
+  openViewer,
+  sessionLifetime,
+} from "../../testkit/MediaSocket.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -335,6 +344,68 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     yield* auth.revokeSession(sessionId);
     yield* Effect.promise(() => closed);
   }),
+);
+
+it.effect.each(["revocation", "verification failure", "reconnect"])(
+  "closes a browser viewer on %s",
+  (reason) =>
+    Effect.gen(function* () {
+      const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
+      const browser = ServerBrowser.ServerBrowser.of({
+        clearProfile: () => Effect.void,
+        profileReporter: Effect.succeed(() => Effect.void),
+        openDownload: () => Effect.succeedNone,
+        answerFileChooser: () => Effect.succeed(false),
+        attachViewer: () =>
+          Effect.succeed({
+            output,
+            setPaused: () => Effect.void,
+            setFrameCap: () => Effect.void,
+            input: () => Effect.void,
+          }),
+      });
+      const server = mediaServer();
+      const services = yield* Layer.build(
+        HttpRouter.serve(
+          routeLayer.pipe(
+            Layer.provide(Layer.succeed(ServerBrowser.ServerBrowser, browser)),
+            Layer.provide(platformLayer),
+          ),
+          { disableListenLog: true },
+        ).pipe(Layer.provideMerge(server.layer), Layer.provideMerge(makeRealAuthLayer())),
+      );
+      const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+      const session = yield* auth.issueSession({
+        scopes: [AuthOrchestrationReadScope],
+        ttl: sessionLifetime,
+      });
+      const { ticket } = yield* auth.issueWebSocketTicket(session, { use: "media" });
+      const origin = HttpServer.formatAddress(
+        Context.get(services, HttpServer.HttpServer).address,
+      ).replace(/^http/, "ws");
+      const { peer } = yield* openViewer(
+        `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=${Redacted.value(ticket)}`,
+      );
+      const socket = yield* server.socket;
+      if (reason === "reconnect") {
+        using reset = vi.spyOn(socket, "resetAndDestroy");
+        using destroy = vi.spyOn(socket, "destroy");
+        const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+        yield* Queue.offer(output, { _tag: "reconnect" });
+        yield* Effect.promise(() => closed);
+        expect(reset).not.toHaveBeenCalled();
+        expect(destroy).toHaveBeenCalled();
+        return;
+      }
+      yield* expectReset(
+        socket,
+        peer,
+        Queue.offer(output, { _tag: "frame", data: new Uint8Array(4096), ack: Effect.void }),
+        reason === "revocation"
+          ? auth.revokeSession(session.sessionId)
+          : failVerification(Context.get(services, SqlClient.SqlClient)),
+      );
+    }),
 );
 
 it.effect.each([

@@ -27,6 +27,7 @@ import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { makePreviewFrameWindow } from "./PreviewFrameWindow.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import { requestUrl } from "../requestUrl.ts";
+import { resetOnSessionEnd } from "../resetOnSessionEnd.ts";
 
 const PREVIEW_STREAM_ROUTE_PREFIX = "/api/preview-stream";
 const TAB_GONE_CODE = 4404;
@@ -307,6 +308,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
   return yield* Effect.raceFirst(
     stream,
     sessions.awaitInvalidation(session.sessionId).pipe(
+      resetOnSessionEnd(() => NodeHttpServerRequest.toIncomingMessage(request).socket),
       Effect.as(HttpServerResponse.empty()),
       Effect.catchTags({
         SessionCredentialVerificationError: (error) =>

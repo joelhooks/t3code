@@ -399,6 +399,7 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
+import { resetOnSessionEnd } from "./resetOnSessionEnd.ts";
 import { makeIsInsideManagedWorktreesDirectory } from "./worktreesDirectory.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -5364,19 +5365,6 @@ export const makeWsRoute = <E, R>(
       }).pipe(Effect.provide(RpcSerialization.layerJson));
       const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
       let upgradedSocket: NodeNet.Socket | undefined;
-      // A graceful close can flush queued deflate frames and kernel writes after revocation.
-      const endSession = Effect.sync(() => {
-        if (!upgradedSocket || upgradedSocket.destroyed) return;
-        if (typeof upgradedSocket.resetAndDestroy === "function") {
-          try {
-            upgradedSocket.resetAndDestroy();
-            return;
-          } catch {
-            // Non-TCP handles can inherit resetAndDestroy but reject the reset.
-          }
-        }
-        upgradedSocket.destroy();
-      });
       const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
         Effect.provideService(
           HttpServerRequest.HttpServerRequest,
@@ -5405,8 +5393,7 @@ export const makeWsRoute = <E, R>(
           Effect.raceFirst(
             framedRpcWebSocketHttpEffect,
             sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
-              Effect.tap(() => endSession),
-              Effect.tapError(() => endSession),
+              resetOnSessionEnd(() => upgradedSocket),
               Effect.as(HttpServerResponse.empty()),
               Effect.catchTags({
                 SessionCredentialVerificationError: (error) =>

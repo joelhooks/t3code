@@ -1,5 +1,4 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { expect, it } from "@effect/vitest";
@@ -16,7 +15,16 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
 
+import {
+  expectReset,
+  failVerification,
+  mediaServer,
+  openViewer,
+  sessionLifetime,
+} from "../../testkit/MediaSocket.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -76,9 +84,10 @@ const serveTunnel = (options?: {
       { enablePreviewTunnel: options?.enablePreviewTunnel ?? true },
       options?.managedPolicy,
     );
+    const server = mediaServer();
     const services = yield* Layer.build(
       HttpRouter.serve(PreviewTunnel.routeLayer, { disableListenLog: true }).pipe(
-        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provideMerge(server.layer),
         Layer.provideMerge(PreviewTunnel.layer.pipe(Layer.provideMerge(settingsLayer))),
         Layer.provideMerge(layerAuth),
       ),
@@ -95,7 +104,7 @@ const serveTunnel = (options?: {
       ],
     ) =>
       Effect.gen(function* () {
-        const session = yield* auth.issueSession({ scopes });
+        const session = yield* auth.issueSession({ scopes, ttl: sessionLifetime });
         const { ticket } = yield* auth.issueWebSocketTicket(session, { use: "media" });
         return { sessionId: session.sessionId, ticket: Redacted.value(ticket) };
       });
@@ -104,6 +113,8 @@ const serveTunnel = (options?: {
       port: Number(origin.port),
       auth,
       settings,
+      socket: server.socket,
+      sql: Context.get(services, SqlClient.SqlClient),
       ticketFor,
     };
   });
@@ -192,19 +203,28 @@ it.effect.each([
   }),
 );
 
-it.effect("closes an open tunnel when its session is revoked", () =>
+it.effect.each(["revocation", "verification failure"])("resets a stalled tunnel on %s", (reason) =>
   Effect.gen(function* () {
     const upstreamClosed = Promise.withResolvers<void>();
-    const upstream = yield* listen((socket) => socket.on("close", () => upstreamClosed.resolve()));
+    const connected = Promise.withResolvers<NodeNet.Socket>();
+    const upstream = yield* listen((socket) => {
+      socket.once("close", () => upstreamClosed.resolve());
+      socket.write("ready");
+      connected.resolve(socket);
+    });
     const tunnel = yield* serveTunnel();
     const { sessionId, ticket } = yield* tunnel.ticketFor();
-    const client = yield* openTunnel(
+    const { peer } = yield* openViewer(
       `${tunnel.origin}/api/preview/tunnel?port=${upstream.port}&wsTicket=${ticket}`,
     );
-    yield* Effect.promise(() => new Promise((resolve) => client.once("open", resolve)));
-    const clientClosed = new Promise((resolve) => client.once("close", resolve));
-    yield* tunnel.auth.revokeSession(sessionId);
-    yield* Effect.promise(() => Promise.all([clientClosed, upstreamClosed.promise]));
+    const source = yield* Effect.promise(() => connected.promise);
+    yield* expectReset(
+      yield* tunnel.socket,
+      peer,
+      Effect.sync(() => source.write(Buffer.alloc(4096))),
+      reason === "revocation" ? tunnel.auth.revokeSession(sessionId) : failVerification(tunnel.sql),
+    );
+    yield* Effect.promise(() => upstreamClosed.promise);
   }),
 );
 
@@ -253,18 +273,30 @@ it.effect.each([
   }),
 );
 
-it.effect("closes an open tunnel when the setting turns it off", () =>
-  Effect.gen(function* () {
-    const upstreamClosed = Promise.withResolvers<void>();
-    const upstream = yield* listen((socket) => socket.on("close", () => upstreamClosed.resolve()));
-    const tunnel = yield* serveTunnel();
-    const { ticket } = yield* tunnel.ticketFor();
-    const client = yield* openTunnel(
-      `${tunnel.origin}/api/preview/tunnel?port=${upstream.port}&wsTicket=${ticket}`,
-    );
-    yield* Effect.promise(() => new Promise((resolve) => client.once("open", resolve)));
-    const clientClosed = new Promise((resolve) => client.once("close", resolve));
-    yield* tunnel.settings.updateSettings({ enablePreviewTunnel: false });
-    yield* Effect.promise(() => Promise.all([clientClosed, upstreamClosed.promise]));
-  }),
+it.effect.each(["setting disabled", "client close"])(
+  "closes a tunnel without a reset on %s",
+  (reason) =>
+    Effect.gen(function* () {
+      const upstreamClosed = Promise.withResolvers<void>();
+      const upstream = yield* listen((socket) =>
+        socket.on("close", () => upstreamClosed.resolve()),
+      );
+      const tunnel = yield* serveTunnel();
+      const { ticket } = yield* tunnel.ticketFor();
+      const client = yield* openTunnel(
+        `${tunnel.origin}/api/preview/tunnel?port=${upstream.port}&wsTicket=${ticket}`,
+      );
+      yield* Effect.promise(() => new Promise((resolve) => client.once("open", resolve)));
+      const socket = yield* tunnel.socket;
+      using reset = vi.spyOn(socket, "resetAndDestroy");
+      const clientClosed = new Promise<number>((resolve) => client.once("close", resolve));
+      if (reason === "setting disabled")
+        yield* tunnel.settings.updateSettings({ enablePreviewTunnel: false });
+      else client.close(1000);
+      const [code] = yield* Effect.promise(() =>
+        Promise.all([clientClosed, upstreamClosed.promise]),
+      );
+      expect(code).toBe(1000);
+      expect(reset).not.toHaveBeenCalled();
+    }),
 );

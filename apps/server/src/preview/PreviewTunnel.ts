@@ -20,6 +20,7 @@ import type * as Socket from "effect/socket/Socket";
 import { authenticateMediaRequest } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
+import { resetOnSessionEnd } from "../resetOnSessionEnd.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 
 const PREVIEW_TUNNEL_ROUTE = "/api/preview/tunnel";
@@ -189,7 +190,9 @@ const handler = Effect.gen(function* () {
         pump(clientReader, upstream.writer),
       ),
       Effect.raceFirst(
-        sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint),
+        sessions
+          .awaitInvalidation(session.sessionId, session.proofKeyThumbprint)
+          .pipe(resetOnSessionEnd(() => connection)),
         turnedOff,
       ),
     ).pipe(Effect.ignoreCause);

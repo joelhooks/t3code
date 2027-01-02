@@ -1,4 +1,5 @@
 import { requestUrl } from "../requestUrl.ts";
+import { resetOnSessionEnd } from "../resetOnSessionEnd.ts";
 // Loopback-only hubs expose shell execution or unauthenticated actions.
 // Proxy with environment read scope for streams and operate scope for input and tuning.
 import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -216,6 +217,15 @@ const handler = Effect.gen(function* () {
   );
   const sessions = yield* SessionStore.SessionStore;
   const invalidated = sessions.awaitInvalidation(session.sessionId).pipe(
+    resetOnSessionEnd(() => {
+      const incoming = NodeHttpServerRequest.toIncomingMessage(request);
+      if (upgrade) return incoming.socket;
+      // Stream.interruptWhen owns this watch. HTTP/1.1 can reuse the connection immediately
+      // after finish, so take the socket only from the still-active response.
+      if (incoming.httpVersionMajor !== 1) return;
+      const reply = NodeHttpServerRequest.toServerResponse(request);
+      return reply.writableFinished ? undefined : reply.socket;
+    }),
     Effect.catchTags({
       SessionCredentialVerificationError: (error) =>
         failEnvironmentInternal("internal_error", error).pipe(Effect.ignore),
