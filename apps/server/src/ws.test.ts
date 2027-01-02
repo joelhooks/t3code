@@ -1729,7 +1729,14 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
-const serveWebSocketRoute = (subject: string) =>
+const serveWebSocketRoute = (
+  subject: string,
+  options?: {
+    readonly server: NodeHttp.Server;
+    readonly invalidated: Effect.Effect<void, SessionStore.SessionCredentialVerificationError>;
+    readonly WebSocket: typeof WebSocket;
+  },
+) =>
   Effect.gen(function* () {
     const services = Layer.mergeAll(
       overrideService(EnvironmentAuth.EnvironmentAuth, {
@@ -1744,7 +1751,7 @@ const serveWebSocketRoute = (subject: string) =>
       overrideService(SessionStore.SessionStore, {
         markConnected: () => Effect.void,
         markDisconnected: () => Effect.void,
-        awaitInvalidation: () => Effect.never,
+        awaitInvalidation: () => options?.invalidated ?? Effect.never,
       }),
       layerTestAnalytics,
     ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
@@ -1752,10 +1759,10 @@ const serveWebSocketRoute = (subject: string) =>
     const context = yield* Layer.build(
       HttpRouter.serve(route, { disableListenLog: true }).pipe(
         Layer.provideMerge(
-          NodeHttpServer.layer(NodeHttp.createServer, {
+          NodeHttpServer.layer(() => options?.server ?? NodeHttp.createServer(), {
             host: "127.0.0.1",
             port: 0,
-            websocket: { perMessageDeflate: true },
+            websocket: { perMessageDeflate: true, WebSocket: options?.WebSocket ?? WebSocket },
           }),
         ),
         Layer.provide(services),
@@ -1784,6 +1791,103 @@ it.live.each([
         }),
     );
     assert.equal(socket.extensions, extensions);
+  }).pipe(Effect.scoped),
+);
+
+const openRevocableSocket = () =>
+  Effect.gen(function* () {
+    const server = NodeHttp.createServer();
+    const upgraded = Promise.withResolvers<NodeHttp.IncomingMessage["socket"]>();
+    server.once("upgrade", (request) => upgraded.resolve(request.socket));
+    const revoked = yield* Deferred.make<void, SessionStore.SessionCredentialVerificationError>();
+    const accepted = Promise.withResolvers<WebSocket>();
+    class ObservedSocket extends WebSocket {
+      override emit(event: string | symbol, ...args: unknown[]) {
+        if (event === "open") accepted.resolve(this);
+        return super.emit(event, ...args);
+      }
+    }
+    const url = yield* serveWebSocketRoute("one-time-token", {
+      server,
+      invalidated: Deferred.await(revoked),
+      WebSocket: ObservedSocket,
+    });
+    const client = yield* Effect.acquireRelease(
+      Effect.sync(() => new WebSocket(url + "&frameParts=1", { origin: "t3code://app" })),
+      (client) => Effect.sync(() => client.terminate()),
+    );
+    const closed = Promise.withResolvers<number>();
+    client.once("close", (code) => closed.resolve(code));
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          client.once("open", resolve);
+          client.once("error", reject);
+        }),
+    );
+    const socket = yield* Effect.promise(() => upgraded.promise);
+    const peer = yield* Effect.promise(() => accepted.promise);
+    const stopped = Promise.withResolvers<void>();
+    socket.once("close", () => stopped.resolve());
+    return {
+      client,
+      socket,
+      peer,
+      revoked,
+      closed: Effect.promise(() => closed.promise),
+      stopped: Effect.promise(() => stopped.promise).pipe(Effect.timeout("1 second")),
+    };
+  });
+
+it.live.each(["revocation", "verification failure"] as const)(
+  "discards queued permessage-deflate frames on %s",
+  (reason) =>
+    Effect.gen(function* () {
+      const { client, socket, revoked, peer, closed, stopped } = yield* openRevocableSocket();
+      assert.equal(client.extensions, "permessage-deflate");
+      let messages = 0;
+      client.on("message", () => {
+        messages++;
+      });
+      const bytes = socket.bytesWritten;
+      const part = "x".repeat(48 * 1024);
+      for (let i = 0; i < 6; i++) peer.send(part);
+      assert.isAbove(peer.bufferedAmount, 64 * 1024);
+      assert.equal(socket.writableLength, 0);
+      assert.equal(socket.bytesWritten, bytes);
+      if (reason === "revocation") {
+        yield* Deferred.succeed(revoked, undefined);
+      } else {
+        yield* Deferred.fail(
+          revoked,
+          new SessionStore.SessionCredentialVerificationError({
+            sessionId: AuthSessionId.make("compression-test"),
+            cause: new Error("Session lookup failed"),
+          }),
+        );
+      }
+      yield* stopped;
+      const code = yield* closed;
+      assert.equal(socket.bytesWritten, bytes);
+      assert.equal(messages, 0);
+      assert.equal(code, 1006);
+    }).pipe(Effect.scoped),
+);
+
+it.live("ends a revoked session without waiting for a paused peer", () =>
+  Effect.gen(function* () {
+    const { client, revoked, stopped } = yield* openRevocableSocket();
+    client.pause();
+    yield* Deferred.succeed(revoked, undefined);
+    yield* stopped;
+  }).pipe(Effect.scoped),
+);
+
+it.live("preserves a normal close when the invalidation watch is interrupted", () =>
+  Effect.gen(function* () {
+    const { client, closed } = yield* openRevocableSocket();
+    client.close(1000);
+    assert.equal(yield* closed, 1000);
   }).pipe(Effect.scoped),
 );
 

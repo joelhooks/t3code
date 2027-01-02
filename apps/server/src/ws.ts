@@ -135,6 +135,7 @@ import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
+import type * as NodeNet from "node:net";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
@@ -172,6 +173,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Socket from "effect/socket/Socket";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -5361,6 +5363,20 @@ export const makeWsRoute = <E, R>(
         return httpEffect;
       }).pipe(Effect.provide(RpcSerialization.layerJson));
       const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
+      let upgradedSocket: NodeNet.Socket | undefined;
+      // A graceful close can flush queued deflate frames and kernel writes after revocation.
+      const endSession = Effect.sync(() => {
+        if (!upgradedSocket || upgradedSocket.destroyed) return;
+        if (typeof upgradedSocket.resetAndDestroy === "function") {
+          try {
+            upgradedSocket.resetAndDestroy();
+            return;
+          } catch {
+            // Non-TCP handles can inherit resetAndDestroy but reject the reset.
+          }
+        }
+        upgradedSocket.destroy();
+      });
       const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
         Effect.provideService(
           HttpServerRequest.HttpServerRequest,
@@ -5368,9 +5384,17 @@ export const makeWsRoute = <E, R>(
           // wrapped through the request it reads.
           Object.create(request, {
             upgrade: {
-              value: Effect.map(request.upgrade, (socket) =>
-                withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket),
-              ),
+              value: Effect.map(request.upgrade, (transport) => {
+                // The Node adapter finishes the handshake when its reader is acquired.
+                const socket = Socket.make({
+                  reader: Effect.map(transport.reader, (reader) => {
+                    upgradedSocket = NodeHttpServerRequest.toIncomingMessage(request).socket;
+                    return reader;
+                  }),
+                  writer: transport.writer,
+                });
+                return withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket);
+              }),
             },
           }),
         ),
@@ -5381,6 +5405,8 @@ export const makeWsRoute = <E, R>(
           Effect.raceFirst(
             framedRpcWebSocketHttpEffect,
             sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
+              Effect.tap(() => endSession),
+              Effect.tapError(() => endSession),
               Effect.as(HttpServerResponse.empty()),
               Effect.catchTags({
                 SessionCredentialVerificationError: (error) =>
