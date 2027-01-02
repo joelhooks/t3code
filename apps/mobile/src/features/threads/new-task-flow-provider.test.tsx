@@ -1,5 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { composerTap, nextDraftOrigin } from "@t3tools/client-runtime/draft-origin";
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import { createEnvironmentSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
@@ -16,7 +17,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import type { ComposerDraft } from "../../state/use-composer-drafts";
+import type { ComposerDraft, ComposerTextWrite } from "../../state/use-composer-drafts";
 
 const mocks = vi.hoisted(() => ({
   restoreModelOptions: vi.fn((value: unknown) => value),
@@ -33,6 +34,10 @@ const mocks = vi.hoisted(() => ({
   retargetDraft: vi.fn(),
   writeSettings: vi.fn(),
   writeText: vi.fn(),
+  composer: vi.fn<
+    (props: Pick<ThreadDetailScreenProps, "onChangeDraftMessage" | "onSendMessage">) => null
+  >(() => null),
+  enqueue: vi.fn(),
   serverConfig: vi.fn(),
   openScratch: vi.fn(),
   prepareTriage: vi.fn(),
@@ -40,8 +45,54 @@ const mocks = vi.hoisted(() => ({
   refreshRepositoryChoices: vi.fn(),
   appActive: new Set<() => void>(),
 }));
+vi.mock("./ThreadScreenHost", () => ({ ThreadScreenBinding: mocks.composer }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+vi.mock("react-native", () => ({ View: "div", Pressable: "button" }));
+vi.mock("react-native-keyboard-controller", () => ({}));
+vi.mock("@react-navigation/native", () => ({
+  CommonActions: { setParams: vi.fn() },
+  useNavigation: () => ({ dispatch: vi.fn() }),
+  useRoute: () => ({ key: "thread" }),
+  useIsFocused: () => true,
+  usePreventRemove: () => {},
+}));
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
+  useWorkspaceBackNavigation: () => null,
+}));
+vi.mock("../keyboard/hardwareKeyboardCommands", () => ({ useHardwareKeyboardCommand: () => {} }));
+vi.mock("../sharing/IncomingShareProvider", () => ({
+  useIncomingShare: () => ({}),
+  noHandedShareIdAtom: Atom.make(null),
+}));
+vi.mock("./useRememberThreadProject", () => ({ useRememberThreadProject: () => {} }));
+vi.mock("../../state/projectClones", () => ({ useProjectClone: () => null }));
+vi.mock("../../state/sourceControl", () => ({ sourceControlEnvironment: {} }));
+vi.mock("../../state/new-thread-project", () => ({}));
+vi.mock("../../state/preferences", () => ({}));
+vi.mock("../../state/thread-outbox", () => ({ enqueueThreadOutboxMessage: mocks.enqueue }));
+vi.mock("../../state/composerDraftOperations", () => ({ abortComposerDraftOperations: vi.fn() }));
+vi.mock("../../state/use-composer-attachment-actions", () => ({
+  useComposerAttachmentActions: () => ({}),
+}));
+vi.mock("../../state/composer-attachment-uploads", () => ({
+  composerAttachmentUploadsAtom: Atom.make({}),
+  composerAttachmentUploadBlockReason: () => null,
+}));
+vi.mock("./DraftEnvironmentControl", () => ({ DraftEnvironmentControl: () => null }));
+vi.mock("./DraftThreadHeader", () => ({ DraftThreadHeader: () => null }));
+vi.mock("./ProjectCloneBanner", () => ({ ProjectCloneBanner: () => null }));
+vi.mock("../../components/ui/AppBar", () => ({}));
+vi.mock("../../components/ui/AppText", () => ({ AppText: "span" }));
+vi.mock("../../components/ui/AppSymbol", () => ({}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({}));
+vi.mock("../../components/ComposerEditor", () => ({}));
+vi.mock("../../components/ComposerToolbar", () => ({ ComposerInlineControl: () => null }));
+vi.mock("../../components/EnvironmentMachineSymbol", () => ({}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({}));
+vi.mock("../connection/ConnectionStatusDot", () => ({ ConnectionStatusDot: () => null }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
+    refresh: (atom: Atom.Atom<unknown>) => mocks.registry().refresh(atom),
     get: (atom: Atom.Atom<unknown>) => mocks.registry().get(atom),
     set: (atom: Atom.Writable<unknown, unknown>, value: unknown) =>
       mocks.registry().set(atom, value),
@@ -61,13 +112,18 @@ vi.mock("../../state/projects", () => ({
   projectEnvironment: { readFile: mocks.readFile, openScratch: {} },
 }));
 vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
   environmentSession: { sessionStateAtom: mocks.session },
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentConnection: mocks.presentation,
 }));
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: {} }));
-vi.mock("../../state/threads", () => ({ olderSettledThreads: {}, threadFamilies: {} }));
+vi.mock("../../state/threads", () => ({
+  shownConnectionPhaseAtom: () => Atom.make("offline"),
+  olderSettledThreads: {},
+  threadFamilies: {},
+}));
 vi.mock("../../state/pull-requests", () => ({ composerPullRequests: {} }));
 vi.mock("../../state/project-grouping", () => ({
   useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
@@ -76,6 +132,8 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.openScratch }));
 vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => mocks.prepareTriage }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
+  useRemoteConnections: () => ({}),
+  useRemoteEnvironmentRuntime: () => null,
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
   setPendingConnectionError: vi.fn(),
@@ -85,6 +143,7 @@ vi.mock("../../state/use-model-option-memory", () => ({
   withRememberedModelOptions: mocks.restoreModelOptions,
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
+  composerContextImportsAtom: Atom.make({}),
   composerDraftsLoadedAtom: Atom.make(true),
   useComposerDraft: mocks.drafts,
   getComposerDraftSnapshot: mocks.snapshot,
@@ -96,6 +155,8 @@ vi.mock("../../state/use-composer-drafts", () => ({
   useStickyComposerModelSelection: () => null,
   isNewTaskDraftKey: (key: string) => key.startsWith("new-task:"),
   clearComposerDraft: vi.fn(),
+  clearComposerDraftContent: vi.fn(),
+  flushComposerDrafts: async () => {},
   appendComposerDraftAttachments: vi.fn(),
   removeComposerDraftAttachment: vi.fn(),
   replaceComposerDraftAttachments: vi.fn(),
@@ -125,6 +186,8 @@ vi.mock("../../state/use-worktree-repository-choices", () => ({
 }));
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
+import { NewTaskDraftScreen } from "./NewTaskDraftScreen";
+import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
 
 function project(environment: string, id: string): EnvironmentProject {
@@ -142,7 +205,7 @@ function project(environment: string, id: string): EnvironmentProject {
   };
 }
 
-function setup() {
+function setup({ showScreen = false } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -231,7 +294,9 @@ function setup() {
     write(key, { project: target, workspaceSelection: undefined }),
   );
   mocks.writeSettings.mockImplementation(write);
-  mocks.writeText.mockImplementation((key, text) => write(key, { text }));
+  mocks.writeText.mockImplementation((key: string, text: string, options?: ComposerTextWrite) =>
+    write(key, { text, origin: nextDraftOrigin(snapshot(key), text, options?.typed === true) }),
+  );
   let current: ReturnType<typeof useNewTaskFlow>;
   function Probe(props: { readonly pickOnMount?: EnvironmentProject }) {
     const value = useNewTaskFlow();
@@ -275,6 +340,7 @@ function setup() {
           <RegistryContext.Provider value={registry}>
             <NewTaskFlowProvider active={active} flowKey="test-flow" routeDraftId={routeDraftId}>
               <Probe pickOnMount={pickOnMount} />
+              {showScreen && <NewTaskDraftScreen draftId={routeDraftId} />}
             </NewTaskFlowProvider>
           </RegistryContext.Provider>,
         ),
@@ -399,10 +465,10 @@ it("selects the checkout an open draft moved to when its own was removed", async
   expect(screen.current.selectedProjectKey).toBe(scopedProjectKey(kept!.environmentId, kept!.id));
 });
 
-it("keeps the first line's indentation in a multiline first message", async () => {
-  using screen = setup();
+async function renderDraft(screen: ReturnType<typeof setup>, initial: Partial<ComposerDraft> = {}) {
   mocks.serverConfig.mockReturnValue({
     settings: DEFAULT_SERVER_SETTINGS,
+    environment: { platform: "linux" },
     providers: [
       {
         instanceId: "codex",
@@ -421,11 +487,49 @@ it("keeps the first line's indentation in a multiline first message", async () =
     projectId: project.id,
   });
   mocks.writeSettings(draftId, {
-    text: '\n    if ready:\n        print("go")\n',
+    ...initial,
     modelSelection: { instanceId: "codex", model: "test-model" },
     workspaceSelection: { mode: "local", branch: "main", worktreePath: null },
   });
   await screen.render(true, undefined, draftId);
+}
+
+it.each<{
+  source: string;
+  draft?: Partial<ComposerDraft>;
+  edit?: ComposerTextWrite;
+  unseen?: boolean;
+  expectTyped?: true;
+}>([
+  { source: "typing", edit: { typed: true }, expectTyped: true },
+  { source: "an accepted suggestion" },
+  { source: "an undo of external text", edit: { typed: false } },
+  { source: "a prompt link", draft: { text: "Hello" } },
+  { source: "a share", draft: { text: "Hello", importedShareIds: ["share-1"] } },
+  { source: "an HTML card", draft: { text: "Hello", origin: { htmlCard: true } } },
+  // Even a vouched-for draft loses the mark when sent before the transcript is shown.
+  { source: "unseen dictation", edit: { typed: true }, unseen: true },
+])(
+  "preserves the first message's origin for $source",
+  async ({ draft, edit, unseen, expectTyped }) => {
+    using screen = setup({ showScreen: true });
+    await renderDraft(screen, draft);
+    const { onChangeDraftMessage, onSendMessage } = mocks.composer.mock.lastCall![0];
+    if (!draft) act(() => onChangeDraftMessage("Hello", edit));
+    await act(async () => {
+      await onSendMessage(undefined, undefined, undefined, composerTap(unseen));
+    });
+    const sent = mocks.enqueue.mock.lastCall![0];
+    expect(sent.text).toBe("Hello");
+    expect(sent.typedByPerson).toBe(expectTyped);
+    expect(sent.spokenUnseen).toBe(unseen);
+    if (draft?.origin?.htmlCard) expect(sent.creationSource).toBe("html_card");
+  },
+);
+
+it("keeps the first line's indentation in a multiline first message", async () => {
+  using screen = setup();
+  await renderDraft(screen, { text: '\n    if ready:\n        print("go")\n' });
 
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-27T00:00:00Z") });
   const message = screen.current.buildPendingTaskMessage({

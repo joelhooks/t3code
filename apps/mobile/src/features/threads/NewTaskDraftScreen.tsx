@@ -645,8 +645,8 @@ export function NewTaskDraftScreen(props: {
     },
     m,
   );
-  const changeDraft = (text: string) => {
-    flow.setPrompt(text);
+  const changeDraft: typeof flow.setPrompt = (...args) => {
+    flow.setPrompt(...args);
     if (flow.workspaceMode !== "worktree" || flow.pullRequestReference) return;
     createWorktreeWhileTyping(
       appAtomRegistry,
