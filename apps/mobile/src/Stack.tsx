@@ -277,11 +277,13 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
 };
 
 // Native stack takes a fraction of the safe height. Nitro keeps at least 620pt for the list and options.
+// Near full height, two close detents freeze UIKit when the keyboard opens, so snap to full from 90%.
 function modelPickerDetent() {
   if (Platform.OS !== "ios" || Platform.isPad || !initialWindowMetrics) return 0.8;
   const { frame, insets } = initialWindowMetrics;
   const height = frame.height - insets.top - insets.bottom;
-  return height <= 620 ? "full" : Math.max(0.8, 620 / height);
+  const fraction = height <= 620 ? 1 : Math.max(0.8, 620 / height);
+  return fraction >= 0.9 ? "full" : fraction;
 }
 
 const THREAD_SETTINGS_ROUTE = {
